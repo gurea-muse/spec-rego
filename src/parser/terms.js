@@ -23,10 +23,12 @@ function callNode(fn, args, infix, text) {
   return { kind: 'Call', fn, args, target: null, infix, text };
 }
 
-function isNameChain(node) {
+// What a call may hang off: a name, or a ref headed by a name — its segments may be any terms
+// (`data.x[y](1)` is a call, refused later as an undefined function, not here). Anything else
+// (a call's own result, a scalar) is no call target.
+function isCallableRef(node) {
   if (node.kind === 'Var') return true;
-  if (node.kind !== 'Ref' || node.head.kind !== 'Var') return false;
-  return node.path.every((seg) => seg.kind === 'Scalar');
+  return node.kind === 'Ref' && node.head.kind === 'Var';
 }
 
 function fnRefOf(node) {
@@ -58,7 +60,7 @@ export function parseRefImpl(p, head, fromToken) {
       node = appendSegment(node, seg);
       used = true;
     } else if (tok.type === 'punct' && tok.value === '(' && tok.start === p.lastEnd()) {
-      if (!isNameChain(node)) p.fail('only a named function can be called');
+      if (!isCallableRef(node)) p.fail('only a named function can be called');
       const fn = fnRefOf(node);
       p.next();
       const args = parseCallArgs(p);
@@ -167,11 +169,11 @@ function parseParen(p) {
   }
   p.expect(')');
   // Only a variable or a call inside the parentheses may head the ref that follows; a ref or a scalar
-  // there is OPA's `illegal ref` parse error.
+  // there is OPA's `illegal ref` parse error — and no call may hang off it either (`(data.x)(1)`).
   const after = p.peek();
   const noHead = node.kind === 'Scalar' || node.kind === 'Ref' || node.kind === 'ArrayTerm'
     || node.kind === 'ObjectTerm' || node.kind === 'SetTerm';
-  if (noHead && after.type === 'punct' && (after.value === '.' || after.value === '[') && after.start === p.lastEnd()) {
+  if (noHead && after.type === 'punct' && (after.value === '.' || after.value === '[' || after.value === '(') && after.start === p.lastEnd()) {
     p.fail('illegal ref: a parenthesised term cannot head a ref');
   }
   return parseRefImpl(p, { ...node, text: p.text(start) }, start);

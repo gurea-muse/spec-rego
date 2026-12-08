@@ -25,19 +25,27 @@ function readDotSegment(p, path) {
   return true;
 }
 
-// The dotted tail of a ref whose first segment is already read: `.name` segments, keywords included.
-function readDotted(p, head, path, start) {
-  while (readDotSegment(p, path)) {
-    // keep reading `.name` steps
-  }
-  return { kind: 'Ref', head, path, text: p.text(start) };
-}
-
+// A package path, as OPA's parser reads it: a name, then `.name` steps and `["string"]` segments
+// (a bracketed segment that is no string — a variable, a number — is refused, as OPA refuses it).
 function parsePackage(p) {
   const start = p.peek();
   const first = readName(p, 'a package name');
   const head = { kind: 'Var', name: 'data', text: 'data' };
-  return readDotted(p, head, [scalarSeg(first)], start);
+  const path = [scalarSeg(first)];
+  for (;;) {
+    if (readDotSegment(p, path)) continue;
+    if (p.at('[') && p.peek().start === p.lastEnd()) {
+      p.next();
+      const seg = p.peek();
+      if (seg.type !== 'string') p.fail('expected a string in a package path');
+      p.next();
+      path.push(scalarSeg(seg));
+      p.expect(']');
+      continue;
+    }
+    break;
+  }
+  return { kind: 'Ref', head, path, text: p.text(start) };
 }
 
 // The two roots whose path is a fixed form: `rego` is exactly `rego.v1` or `rego.v2`, and a `future`
@@ -134,6 +142,28 @@ function isGround(term) {
   return term.kind === 'Scalar';
 }
 
+// What a default rule's value may not contain, as OPA's parser has it: no call, no var, no ref —
+// the value is a literal (a scalar, or a collection of literals). The first fault in reading
+// order names the refusal; a negative number is a scalar, not the synthetic minus call.
+function defaultValueFault(node) {
+  if (node === null || typeof node !== 'object') return null;
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      const fault = defaultValueFault(item);
+      if (fault !== null) return fault;
+    }
+    return null;
+  }
+  if (node.kind === 'Call') return 'call';
+  if (node.kind === 'Var') return 'var';
+  if (node.kind === 'Ref') return 'ref';
+  for (const value of Object.values(node)) {
+    const fault = defaultValueFault(value);
+    if (fault !== null) return fault;
+  }
+  return null;
+}
+
 function kindOf(head, key) {
   if (head.args !== null) return 'function';
   if (key !== null) return 'set';
@@ -184,6 +214,8 @@ function parseTail(p, start, head, opts) {
   let assign = false;
   // A keyword right before a `.` is the next rule's head name, never this rule's `contains` / `if` / `else`.
   if (!opts.isElse && p.at('contains') && p.peek(1).value !== '.') {
+    // A `default` rule is a complete rule or a function: the `contains` form is no default rule.
+    if (opts.isDefault) p.fail('a default rule may not use contains');
     p.next();
     key = p.parseTerm(0);
   } else if (p.at(':=') || p.at('=')) {
@@ -192,6 +224,10 @@ function parseTail(p, start, head, opts) {
   }
   const hasIf = p.at('if') && p.peek(1).value !== '.' ? p.accept('if') !== null : false;
   const [body, hasBody] = readTailBody(p, hasIf);
+  if (opts.isDefault && value !== null) {
+    const fault = defaultValueFault(value);
+    if (fault !== null) p.fail(`illegal default rule (value cannot contain ${fault})`);
+  }
   checkTail(p, opts, { hasIf, hasBody, value, key });
   checkBareHead(p, opts, head, { value, key, hasIf });
   const kind = kindOf(head, key);
