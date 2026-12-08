@@ -89,3 +89,20 @@ test('import alias resolves to the imported ref', () => {
   assert.equal(arg.head.name, 'data');
   assert.deepEqual(refPath(arg), ['lib', 'q']);
 });
+
+test('a rule named data or input is a compile error (rules must not shadow)', () => {
+  const isShadow = (name) => (err) => err.name === 'RegoError' && err.code === 'rego_compile_error'
+    && err.message === `rules must not shadow ${name} (use a different rule name)`;
+  assert.throws(() => compile(['package t\ndata.foo := 1']), isShadow('data'));
+  assert.throws(() => compile(['package t\ninput := 1']), isShadow('input'));
+});
+
+test('a call that resolves to no builtin and no function is a compile error', () => {
+  const isUndefined = (name) => (err) => err.name === 'RegoError' && err.code === 'rego_type_error'
+    && err.message === `undefined function ${name}`;
+  assert.throws(() => compile(['package test\np := f(1)']), isUndefined('f'));
+  assert.throws(() => compile(['package test\np if { f(1) }']), isUndefined('f'));
+  assert.throws(() => compile(['package test\np := 1'], 'data.test.p(1)'), isUndefined('data.test.p'));
+  const program = compile(['package test\nf(x) := x\np := count("ab")\nq := f(1)']);
+  assert.ok(program.tree !== null);
+});

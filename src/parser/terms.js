@@ -33,28 +33,30 @@ function fnRefOf(node) {
   return node;
 }
 
-// The ref suffixes after `head`: `.name`, `[term]` and `(args)`. A `[` or `(` that starts a new line is not a
-// suffix: it begins the next literal (DESIGN.md "Where OPA v1.23.0 decides").
+// The ref suffixes after `head`: `.name`, `[term]` and `(args)`. A suffix counts only when it touches
+// what precedes it: a `.` with a gap on either side is a parse error or ends the ref, and a `[` or `(`
+// after whitespace begins the next literal instead (DESIGN.md "Where OPA v1.23.0 decides").
 export function parseRefImpl(p, head, fromToken) {
   let node = head;
   let used = false;
   const baseEnd = p.lastEnd();
   for (;;) {
     const tok = p.peek();
-    if (tok.type === 'punct' && tok.value === '.') {
-      p.next();
+    if (tok.type === 'punct' && tok.value === '.' && tok.start === p.lastEnd()) {
+      const dot = p.next();
       const seg = p.peek();
       if (seg.type !== 'ident' && seg.type !== 'keyword') p.fail('expected a field name after .');
+      if (seg.start !== dot.end) p.fail('expected a field name right after .');
       p.next();
       node = appendSegment(node, scalar(seg.value, seg.text));
       used = true;
-    } else if (tok.type === 'punct' && tok.value === '[' && !tok.nl) {
+    } else if (tok.type === 'punct' && tok.value === '[' && tok.start === p.lastEnd()) {
       p.next();
       const seg = p.parseTerm(0);
       p.expect(']');
       node = appendSegment(node, seg);
       used = true;
-    } else if (tok.type === 'punct' && tok.value === '(' && !tok.nl) {
+    } else if (tok.type === 'punct' && tok.value === '(' && tok.start === p.lastEnd()) {
       if (!isNameChain(node)) p.fail('only a named function can be called');
       const fn = fnRefOf(node);
       p.next();
@@ -75,14 +77,20 @@ function appendSegment(node, seg) {
   return { kind: 'Ref', head: node, path: [seg], text: node.text };
 }
 
-function parseCallArgs(p) {
+export function parseCallArgs(p) {
   const args = [];
   if (p.at(')')) {
     p.next();
     return args;
   }
   args.push(p.parseTerm(0));
-  while (p.accept(',') !== null) args.push(p.parseTerm(0));
+  while (p.accept(',') !== null) {
+    if (p.at(')')) {
+      p.next();
+      return args;
+    }
+    args.push(p.parseTerm(0));
+  }
   p.expect(')');
   return args;
 }
@@ -131,6 +139,14 @@ function parseParen(p) {
     }
   }
   p.expect(')');
+  // Only a variable or a call inside the parentheses may head the ref that follows; a ref or a scalar
+  // there is OPA's `illegal ref` parse error.
+  const after = p.peek();
+  const noHead = node.kind === 'Scalar' || node.kind === 'Ref' || node.kind === 'ArrayTerm'
+    || node.kind === 'ObjectTerm' || node.kind === 'SetTerm';
+  if (noHead && after.type === 'punct' && (after.value === '.' || after.value === '[') && after.start === p.lastEnd()) {
+    p.fail('illegal ref: a parenthesised term cannot head a ref');
+  }
   return parseRefImpl(p, { ...node, text: p.text(start) }, start);
 }
 

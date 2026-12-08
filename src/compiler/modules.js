@@ -4,12 +4,14 @@
 import { defineStage } from '../core/registry.js';
 import { buildTree, treeNodeAt } from './modules/tree.js';
 import { resolveProgram } from './modules/resolve.js';
+import { checkProgram } from './modules/check.js';
 
 export { treeNodeAt };
 
 function modulesStage(program) {
   program.tree = buildTree(program.modules);
   resolveProgram(program);
+  checkProgram(program);
 }
 
 defineStage('modules', modulesStage);

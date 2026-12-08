@@ -184,6 +184,7 @@ function parseBodyImpl(p, close) {
   for (;;) {
     const tok = p.peek();
     if (close !== null && p.at(close)) {
+      if (semi) p.fail('a body may not end in ;');
       p.next();
       return literals;
     }
@@ -213,11 +214,10 @@ export function parseModule(text, index) {
   return parseModuleImpl(new Parser(text, tokens, comments), index);
 }
 
-// parseQuery(text): the body (an array of literals) of the query `text`.
+// parseQuery(text): the body (an array of literals) of the query `text`. An empty body is not a parse
+// error: OPA refuses it at compile time, and src/index.js reports that error.
 export function parseQuery(text) {
   const { tokens, comments } = tokenize(text);
   const p = new Parser(text, tokens, comments);
-  const body = p.parseBody(null);
-  if (body.length === 0) p.fail('empty query');
-  return body;
+  return p.parseBody(null);
 }

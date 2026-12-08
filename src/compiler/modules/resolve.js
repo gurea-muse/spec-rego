@@ -118,7 +118,7 @@ function resolveRef(node, ctx) {
 }
 
 // The dotted name of a call's fn as written ('object' + 'get' is 'object.get'), or null.
-function dottedName(fn) {
+export function dottedName(fn) {
   if (fn === null || fn.kind !== 'Ref' || fn.head.kind !== 'Var') return null;
   const parts = [fn.head.name];
   for (const seg of fn.path) {

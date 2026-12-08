@@ -1,6 +1,8 @@
 // L003-parser, rules: the module skeleton (`package`, `import`s, the `logic` they enable) and every rule head form
 // with `default` and `else` chains (DESIGN.md "The parser", "The AST"). Terms and bodies are read through the
-// parser object `p` alone, and this file imports only core, so parser.js can import it without a cycle.
+// parser object `p` alone; the one piece of term grammar a head shares (a call's argument list) is terms.js's.
+
+import { parseCallArgs } from './terms.js';
 
 function scalarSeg(tok) {
   return { kind: 'Scalar', value: tok.value, text: tok.text };
@@ -12,11 +14,21 @@ function readName(p, what) {
   return p.next();
 }
 
+// One `.name` step of a dotted path: true when a `.` that touches on both sides was read (a `.` counts
+// only so, as everywhere a ref is read). The segment itself may be any keyword.
+function readDotSegment(p, path) {
+  if (!p.at('.') || p.peek().start !== p.lastEnd()) return false;
+  const dot = p.next();
+  const segTok = readName(p, 'a name after .');
+  if (segTok.start !== dot.end) p.fail('expected a name right after .');
+  path.push(scalarSeg(segTok));
+  return true;
+}
+
 // The dotted tail of a ref whose first segment is already read: `.name` segments, keywords included.
 function readDotted(p, head, path, start) {
-  while (p.at('.')) {
-    p.next();
-    path.push(scalarSeg(readName(p, 'a name after .')));
+  while (readDotSegment(p, path)) {
+    // keep reading `.name` steps
   }
   return { kind: 'Ref', head, path, text: p.text(start) };
 }
@@ -55,36 +67,27 @@ function logicOf(imports) {
 
 function parseArgs(p) {
   p.next();
-  const args = [];
-  if (p.at(')')) {
-    p.next();
-    return args;
-  }
-  args.push(p.parseTerm(0));
-  while (p.accept(',') !== null) args.push(p.parseTerm(0));
-  p.expect(')');
-  return args;
+  return parseCallArgs(p);
 }
 
-// A rule head: a name (a keyword only right before a `.`), then `.name` / `[term]` segments and, once, `(args)`.
+// A rule head: a name (a keyword only right before a `.`), then `.name` / `[term]` segments and, once,
+// `(args)`. A segment counts only when it touches what precedes it, as in a term's ref. A head named
+// `data` or `input` parses: the modules stage refuses it (rules must not shadow data / input).
 function parseHead(p) {
   const start = p.peek();
   if (start.type === 'keyword' && p.peek(1).value !== '.') p.fail('expected a rule name');
   if (start.type !== 'ident' && start.type !== 'keyword') p.fail('expected a rule name');
   const nameTok = p.next();
-  if (nameTok.value === 'data' || nameTok.value === 'input') p.fail(`rule name ${nameTok.value} is reserved`);
   const head = { kind: 'Var', name: nameTok.value, text: nameTok.text };
   const path = [];
   let args = null;
   for (;;) {
-    if (p.at('.')) {
-      p.next();
-      path.push(scalarSeg(readName(p, 'a name after .')));
-    } else if (p.at('[') && !p.peek().nl) {
+    if (readDotSegment(p, path)) continue;
+    if (p.at('[') && p.peek().start === p.lastEnd()) {
       p.next();
       path.push(p.parseTerm(0));
       p.expect(']');
-    } else if (p.at('(') && !p.peek().nl && args === null) {
+    } else if (p.at('(') && p.peek().start === p.lastEnd() && args === null) {
       args = parseArgs(p);
     } else {
       break;
@@ -106,13 +109,31 @@ function kindOf(head, key) {
   return 'ref';
 }
 
-function startsLiteral(p) {
-  const tok = p.peek();
-  if (tok.type === 'eof' || tok.nl) return false;
-  return !(tok.type === 'keyword' && tok.value === 'else');
+// A rule tail's body: the braces form, or — only with `if` — one literal, which may start on a later
+// line. An `else` word ahead is no body: it is the chain's next link or a refusal, never a literal.
+function readTailBody(p, hasIf) {
+  if (p.at('{')) {
+    p.next();
+    return [p.parseBody('}'), true];
+  }
+  if (hasIf && !(p.at('else') && p.peek(1).value !== '.')) return [[p.parseLiteral()], true];
+  return [[], false];
+}
+
+// The tail's refusals, as OPA v1.23.0 has them (see parseTail).
+function checkTail(p, opts, part) {
+  if (part.hasBody && !part.hasIf) p.fail('a rule with a body needs if');
+  if (part.hasIf && !part.hasBody) p.fail('a rule with if needs a body');
+  if (opts.isDefault && part.hasIf) p.fail('a default rule may not have if');
+  if (opts.isElse && part.value === null && part.key === null && !part.hasBody) {
+    p.fail('an else needs a value or a body');
+  }
 }
 
 // The tail of a rule (or of one `else` link): [contains | := | = term] [if] [body], then the `else` chain.
+// An `else` hangs only off a complete or function rule (or link) that has an `if` and a body: anywhere
+// else the word is no keyword of the tail, and the module loop refuses it as a rule name, which is OPA's
+// parse error for it.
 function parseTail(p, start, head, opts) {
   let key = null;
   let value = null;
@@ -126,20 +147,13 @@ function parseTail(p, start, head, opts) {
     value = p.parseTerm(0);
   }
   const hasIf = p.at('if') && p.peek(1).value !== '.' ? p.accept('if') !== null : false;
-  let body = [];
-  let hasBody = false;
-  if (p.at('{')) {
-    p.next();
-    body = p.parseBody('}');
-    hasBody = true;
-  } else if ((hasIf || opts.isElse) && startsLiteral(p)) {
-    body = [p.parseLiteral()];
-    hasBody = true;
-  }
-  if (hasBody && !hasIf && !opts.isElse) p.fail('a rule with a body needs if');
-  let elseNode = null;
-  if (p.at('else') && p.peek(1).value !== '.') elseNode = parseElse(p, head, opts.module);
+  const [body, hasBody] = readTailBody(p, hasIf);
+  checkTail(p, opts, { hasIf, hasBody, value, key });
   const kind = kindOf(head, key);
+  let elseNode = null;
+  if ((kind === 'complete' || kind === 'function') && hasIf && p.at('else') && p.peek(1).value !== '.') {
+    elseNode = parseElse(p, head, opts.module);
+  }
   if (kind === 'object' && key === null) key = head.ref.path[head.ref.path.length - 1];
   return {
     kind, default: opts.isDefault, ref: head.ref, args: head.args, key, value, assign,
@@ -161,18 +175,22 @@ function parseRule(p, moduleIndex) {
   return parseTail(p, start, head, { isDefault, isElse: false, module: moduleIndex });
 }
 
-// The module skeleton: `package <ref>`, then any `import <ref> [as <name>]`, then rules (a rule may follow
-// another on its line). The imports decide the module's `logic` before any rule is read.
+// The module skeleton: `package <ref>`, then `import <ref> [as <name>]` and rules in any order (an
+// import may follow a rule, as OPA allows). The imports decide the module's `logic` as they are read.
 export function parseModuleImpl(p, index) {
   const start = p.peek();
   if (!p.at('package')) p.fail('expected package');
   p.next();
   const pkg = parsePackage(p);
   const imports = [];
-  while (p.at('import') && p.peek(1).value !== '.') imports.push(parseImport(p));
-  const logic = logicOf(imports);
-  p.logic = logic;
   const rules = [];
-  while (p.peek().type !== 'eof') rules.push(parseRule(p, index));
-  return { kind: 'Module', package: pkg, imports, rules, logic, comments: p.comments, text: p.text(start) };
+  while (p.peek().type !== 'eof') {
+    if (p.at('import') && p.peek(1).value !== '.') {
+      imports.push(parseImport(p));
+      p.logic = logicOf(imports);
+    } else {
+      rules.push(parseRule(p, index));
+    }
+  }
+  return { kind: 'Module', package: pkg, imports, rules, logic: p.logic, comments: p.comments, text: p.text(start) };
 }

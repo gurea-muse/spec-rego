@@ -109,7 +109,8 @@ test('query juxtaposition works, trailing semicolon fails', () => {
   assert.equal(q2.length, 2);
   assert.equal(q2[0].term.fn.head.name, 'assign');
   assert.throws(() => parseQuery('x := 1;'), isParseError);
-  assert.throws(() => parseQuery(''), isParseError);
+  // An empty query parses to an empty body; refusing it is the compiler's error, not the parser's.
+  assert.deepEqual(parseQuery(''), []);
 });
 
 test('body without if is a parse error, same-line juxtaposition in braces too', () => {
@@ -144,7 +145,9 @@ test('comma inside parentheses is handed to the in entry (L023 stub)', () => {
 });
 
 test('reserved rule names and infix precedence', () => {
-  assert.throws(() => mod('package t\ndata.foo := 1'), isParseError);
+  // A rule named `data` parses; the modules stage refuses it (rules must not shadow data).
+  const m = mod('package t\ndata.foo := 1');
+  assert.equal(m.rules[0].ref.head.name, 'data');
   const q = parseQuery('1 + 2 * 3 == 7');
   const eq = q[0].term;
   assert.equal(eq.infix, '==');

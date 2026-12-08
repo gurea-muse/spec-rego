@@ -4,6 +4,7 @@
 
 import './modules.js';
 import { compileProgram } from './core/compile.js';
+import { CODES, regoError } from './core/errors.js';
 import { Context, Env } from './core/env.js';
 import { evalBody, evaluate, first } from './core/eval.js';
 import { parseJSON } from './core/json.js';
@@ -60,6 +61,7 @@ export function rego(args = {}) {
   const parsedModules = modules.map((text, index) => parseModule(text, index));
   const queryBody = parseQuery(query === undefined ? '' : query);
   const program = compileProgram(parsedModules, queryBody);
+  if (queryBody.length === 0) throw regoError(CODES.compile, 'empty query cannot be compiled');
   const dataVal = data === undefined ? EMPTY_OBJECT : parseJSON(data);
   const inputVal = input === undefined ? undefined : parseJSON(input);
   const ctx = new Context({ program, data: dataVal, input: inputVal, strict: strict === true });

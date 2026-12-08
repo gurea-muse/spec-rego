@@ -63,10 +63,19 @@ export function storeGet(base, key) {
   return undefined;
 }
 
+// A store index is the key's text read as a plain decimal: an optional sign, digits, and an optional
+// fraction that must be all zeros (`1`, `01`, `+1`, `1.0`, `1.` index; `1e2`, `1.5`, ` 1` do not).
+// A number key acts by its exact text, a string key as written.
 function storeIndex(key) {
-  if (typeof key === 'string') return /^-?[0-9]+$/.test(key) ? BigInt(key) : null;
-  if (isNumber(key) && isInteger(key)) return toBigInt(key);
-  return null;
+  let text;
+  if (typeof key === 'string') text = key;
+  else if (isNumber(key)) text = key.text;
+  else return null;
+  const m = /^([+-]?)([0-9]+)(?:\.([0-9]*))?$/.exec(text);
+  if (m === null) return null;
+  if (m[3] !== undefined && !/^0*$/.test(m[3])) return null;
+  const n = BigInt(m[2]);
+  return m[1] === '-' ? -n : n;
 }
 
 function childNodeOf(node, key) {

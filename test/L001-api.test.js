@@ -56,3 +56,10 @@ test('count over a number is a stub builtin error under strict', () => {
     (err) => err.name === 'RegoError' && err.code === 'spec_rego_not_implemented',
   );
 });
+
+test('an empty or comment-only query is a compile error, not a parse error', () => {
+  const isEmptyQuery = (err) => err.name === 'RegoError' && err.code === 'rego_compile_error'
+    && err.message === 'empty query cannot be compiled';
+  assert.throws(() => rego({ query: '' }), isEmptyQuery);
+  assert.throws(() => rego({ query: '  \n# nothing\n' }), isEmptyQuery);
+});
