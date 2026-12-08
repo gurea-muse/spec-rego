@@ -1,0 +1,217 @@
+// L003-parser, terms: operands, precedence climbing over INFIX, ref suffixes and calls (DESIGN.md "The parser").
+// This file talks to the parser core only through the parser object `p` it is handed, and imports only core, so
+// parser.js can own the Parser class and the literal/body grammar without an import cycle.
+
+import { num } from '../core/number.js';
+import { syntaxOf } from '../core/registry.js';
+import { INFIX, ROOT_DOCUMENTS, tokenKey } from '../core/syntax.js';
+
+function scalar(value, text) {
+  return { kind: 'Scalar', value, text };
+}
+
+function varNode(name, text) {
+  return { kind: 'Var', name, text };
+}
+
+function nameRef(name) {
+  return { kind: 'Ref', head: varNode(name, name), path: [], text: name };
+}
+
+function callNode(fn, args, infix, text) {
+  return { kind: 'Call', fn, args, target: null, infix, text };
+}
+
+function isNameChain(node) {
+  if (node.kind === 'Var') return true;
+  if (node.kind !== 'Ref' || node.head.kind !== 'Var') return false;
+  return node.path.every((seg) => seg.kind === 'Scalar');
+}
+
+function fnRefOf(node) {
+  if (node.kind === 'Var') return { kind: 'Ref', head: node, path: [], text: node.text };
+  return node;
+}
+
+// The ref suffixes after `head`: `.name`, `[term]` and `(args)`. A `[` or `(` that starts a new line is not a
+// suffix: it begins the next literal (DESIGN.md "Where OPA v1.23.0 decides").
+export function parseRefImpl(p, head, fromToken) {
+  let node = head;
+  let used = false;
+  const baseEnd = p.lastEnd();
+  for (;;) {
+    const tok = p.peek();
+    if (tok.type === 'punct' && tok.value === '.') {
+      p.next();
+      const seg = p.peek();
+      if (seg.type !== 'ident' && seg.type !== 'keyword') p.fail('expected a field name after .');
+      p.next();
+      node = appendSegment(node, scalar(seg.value, seg.text));
+      used = true;
+    } else if (tok.type === 'punct' && tok.value === '[' && !tok.nl) {
+      p.next();
+      const seg = p.parseTerm(0);
+      p.expect(']');
+      node = appendSegment(node, seg);
+      used = true;
+    } else if (tok.type === 'punct' && tok.value === '(' && !tok.nl) {
+      if (!isNameChain(node)) p.fail('only a named function can be called');
+      const fn = fnRefOf(node);
+      p.next();
+      const args = parseCallArgs(p);
+      node = callNode(fn, args, null, node.text);
+      used = true;
+    } else {
+      break;
+    }
+  }
+  if (!used) return head;
+  node.text = fromToken !== null ? p.text(fromToken) : head.text + p.source.slice(baseEnd, p.lastEnd());
+  return node;
+}
+
+function appendSegment(node, seg) {
+  if (node.kind === 'Ref') return { kind: 'Ref', head: node.head, path: [...node.path, seg], text: node.text };
+  return { kind: 'Ref', head: node, path: [seg], text: node.text };
+}
+
+function parseCallArgs(p) {
+  const args = [];
+  if (p.at(')')) {
+    p.next();
+    return args;
+  }
+  args.push(p.parseTerm(0));
+  while (p.accept(',') !== null) args.push(p.parseTerm(0));
+  p.expect(')');
+  return args;
+}
+
+// A name and its ref suffixes: `data` and `input` alone are refs of their root document, every `_` a fresh
+// variable, and a keyword is a name only right before a `.` (`as.foo`).
+function parseName(p) {
+  const tok = p.peek();
+  if (tok.type === 'keyword' && p.peek(1).value !== '.') p.fail(`unexpected keyword ${tok.value}`);
+  p.next();
+  const name = tok.value;
+  const head = name === '_' ? varNode(p.wildName(), tok.text) : varNode(name, tok.text);
+  if (ROOT_DOCUMENTS.includes(name)) {
+    return parseRefImpl(p, { kind: 'Ref', head, path: [], text: tok.text }, tok);
+  }
+  return parseRefImpl(p, head, tok);
+}
+
+function parseMinus(p) {
+  const start = p.next();
+  const tok = p.peek();
+  if (tok.type === 'number') {
+    p.next();
+    return scalar(num(`-${tok.value.text}`), p.text(start));
+  }
+  if (tok.type === 'ident' || tok.type === 'keyword') {
+    const operand = parseName(p);
+    const zero = scalar(num('0'), '0');
+    return callNode(nameRef(INFIX['-'].builtin), [zero, operand], null, p.text(start));
+  }
+  return p.fail('expected a number or a name after -');
+}
+
+function parseParen(p) {
+  const start = p.next();
+  const inner = p.parseTerm(0);
+  let node = inner;
+  if (p.at(',')) {
+    const entry = syntaxOf('infix', 'in');
+    if (entry !== undefined) {
+      const mark = p.mark();
+      const comma = p.next();
+      const handed = entry(p, inner, comma);
+      if (handed === null || handed === undefined) p.reset(mark);
+      else node = handed;
+    }
+  }
+  p.expect(')');
+  return parseRefImpl(p, { ...node, text: p.text(start) }, start);
+}
+
+function isSetEmpty(p) {
+  const a = p.peek(1);
+  const b = p.peek(2);
+  return a.type === 'punct' && a.value === '(' && !a.nl && b.type === 'punct' && b.value === ')';
+}
+
+// A keyword right before a `.` is a name, not a scalar: `true.foo`, `false.foo` and `null.foo` are refs.
+function parseKeywordScalar(p, tok) {
+  if (tok.type !== 'keyword') return null;
+  if ((tok.value === 'true' || tok.value === 'false') && p.peek(1).value !== '.') {
+    p.next();
+    return scalar(tok.value === 'true', tok.text);
+  }
+  if (tok.value === 'null' && p.peek(1).value !== '.') {
+    p.next();
+    return scalar(null, tok.text);
+  }
+  return null;
+}
+
+function isSetCall(p, tok) {
+  return tok.type === 'ident' && tok.value === 'set' && isSetEmpty(p);
+}
+
+function parseSetCall(p, tok) {
+  const entry = syntaxOf('term', 'set()');
+  if (entry === undefined) p.fail('set() is not available');
+  p.next();
+  p.next();
+  p.next();
+  return entry(p, tok);
+}
+
+function parseRegisteredTerm(p, tok) {
+  const entry = syntaxOf('term', tokenKey(tok));
+  if (entry !== undefined) {
+    p.next();
+    return entry(p, tok);
+  }
+  return p.fail(`unexpected token ${tok.text === '' ? tok.type : tok.text}`);
+}
+
+function parseOperand(p) {
+  const tok = p.peek();
+  if (tok.type === 'number' || tok.type === 'string') {
+    p.next();
+    return scalar(tok.value, tok.text);
+  }
+  const kwScalar = parseKeywordScalar(p, tok);
+  if (kwScalar !== null) return kwScalar;
+  if (tok.type === 'punct' && tok.value === '-') return parseMinus(p);
+  if (tok.type === 'punct' && tok.value === '(') return parseParen(p);
+  if (isSetCall(p, tok)) return parseSetCall(p, tok);
+  if (tok.type === 'ident' || tok.type === 'keyword') return parseName(p);
+  return parseRegisteredTerm(p, tok);
+}
+
+// A term by precedence climbing over INFIX, every operator left-associative: an operator with an entry in the
+// `infix` table is that entry's to read, the rest build the Call of the operator's builtin with `infix` set.
+export function parseTermImpl(p, minPower) {
+  const start = p.peek();
+  let left = parseOperand(p);
+  for (;;) {
+    const tok = p.peek();
+    if (tok.type !== 'punct' && tok.type !== 'keyword') return left;
+    const info = INFIX[tok.value];
+    if (info === undefined || info.power <= minPower) return left;
+    // `in` right before a `.` is a name starting the next literal (`in.foo`), not the infix operator.
+    if (tok.value === 'in' && p.peek(1).value === '.') return left;
+    const entry = syntaxOf('infix', tok.value);
+    p.next();
+    if (entry !== undefined) {
+      const node = entry(p, left, tok);
+      if (node === null || node === undefined) p.fail(`infix ${tok.value} read nothing`);
+      left = node;
+    } else {
+      const right = parseTermImpl(p, info.power);
+      left = callNode(nameRef(info.builtin), [left, right], tok.value, p.text(start));
+    }
+  }
+}
