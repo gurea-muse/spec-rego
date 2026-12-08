@@ -75,3 +75,13 @@ test('parse errors carry rego_parse_error', () => {
     );
   }
 });
+
+test('a leading byte order mark is skipped, as OPA skips it', () => {
+  const { tokens } = tokenize('\uFEFFpackage test');
+  assert.equal(tokens[0].type, 'keyword');
+  assert.equal(tokens[0].value, 'package');
+  assert.throws(
+    () => tokenize('\uFEFF\uFEFFpackage test'),
+    (err) => err.name === 'RegoError' && err.code === 'rego_parse_error',
+  );
+});

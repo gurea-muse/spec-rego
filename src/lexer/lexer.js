@@ -275,6 +275,7 @@ export function tokenize(text) {
   const tokens = [];
   const comments = [];
   const state = { nl: false };
+  if (sc.startsWith('\uFEFF')) sc.bump();
   for (;;) {
     skipSeparators(sc, comments, state);
     const from = sc.mark();
