@@ -1,7 +1,6 @@
 // L004-modules, tree: the rule tree of a program (DESIGN.md "Rules and documents"). Children are keyed as
 // written: a number segment by its text, any other segment by keyOf, so the first spelling of a value stands.
 
-import { CODES, regoError } from '../../core/errors.js';
 import { isNumber, keyOf } from '../../core/value.js';
 
 /** The Map key of a segment value, as written: a number by its text, anything else by keyOf. */
@@ -79,13 +78,7 @@ export function buildTree(modules) {
     .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   for (const { mod } of ordered) {
     ensureNode(root, packagePathOf(mod));
-    for (const rule of mod.rules) {
-      const name = rule.ref.head.name;
-      if (name === 'data' || name === 'input') {
-        throw regoError(CODES.compile, `rules must not shadow ${name} (use a different rule name)`);
-      }
-      placeRule(root, mod, rule);
-    }
+    for (const rule of mod.rules) placeRule(root, mod, rule);
   }
   return root;
 }

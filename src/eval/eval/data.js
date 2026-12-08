@@ -28,8 +28,29 @@ export function keysOf(value) {
   return [];
 }
 
+const NOT_GROUND = Symbol('not-ground');
+
+// The one key a ground segment walks to — a scalar's value, or the value a variable is already bound
+// to — or NOT_GROUND when the segment can bind or branch (an unbound variable, a call, …). A ground
+// segment's evaluate() yields exactly that one key under the same env, so a walk may take the step in
+// a loop instead of by recursion: a ref thousands of segments long then costs no call stack per segment.
+function groundKey(seg, env) {
+  if (seg.kind === 'Scalar') return seg.value;
+  if (seg.kind !== 'Var') return NOT_GROUND;
+  const bound = env.lookup(seg.name);
+  return bound === undefined ? NOT_GROUND : bound;
+}
+
 /** The [value, env] pairs of walking `value` through the term segments from `pos` on. */
 export function* walkValue(value, segments, pos, env) {
+  while (pos < segments.length) {
+    const key = groundKey(segments[pos], env);
+    if (key === NOT_GROUND) break;
+    const next = getValue(value, key);
+    if (next === undefined) return;
+    value = next;
+    pos += 1;
+  }
   if (pos >= segments.length) {
     yield [value, env];
     return;
@@ -63,9 +84,8 @@ export function storeGet(base, key) {
   return undefined;
 }
 
-// A store index is the key's text read as a plain decimal: an optional sign, digits, and an optional
-// fraction that must be all zeros (`1`, `01`, `+1`, `1.0`, `1.` index; `1e2`, `1.5`, ` 1` do not).
-// A number key acts by its exact text, a string key as written.
+// A store index is the key's text as a plain decimal: optional sign, digits, an optional all-zero fraction
+// (`1`, `01`, `+1`, `1.0`, `1.` index; `1e2`, `1.5`, ` 1` do not). A number key acts by its exact text.
 function storeIndex(key) {
   let text;
   if (typeof key === 'string') text = key;
@@ -104,8 +124,7 @@ function ruleValueOf(ruleSet, ctx) {
   throw new InternalError(`rule kind ${ruleSet.kind} has no value evaluator`);
 }
 
-// For an object rule set and a Scalar next segment: the entry's lookup value, or undefined when it has none
-// or leaves the key undefined (the caller then falls through to the children and the base document).
+// For an object rule set and a Scalar next segment: the entry's lookup value, or undefined when it has none or leaves the key undefined (the caller then falls through to the children and the base document).
 function objectLookup(ruleSet, seg, ctx) {
   if (ruleSet.kind !== 'object' || seg.kind !== 'Scalar') return undefined;
   const entry = ruleOf(ruleSet.kind);
@@ -114,21 +133,36 @@ function objectLookup(ruleSet, seg, ctx) {
 }
 
 function subtreeHasRules(node) {
-  if (node.rules !== null) return true;
-  for (const child of node.children.values()) if (subtreeHasRules(child)) return true;
+  const stack = [node];
+  while (stack.length > 0) {
+    const n = stack.pop();
+    if (n.rules !== null) return true;
+    for (const child of n.children.values()) stack.push(child);
+  }
   return false;
 }
 
-// The extent of a rule-free subtree, built in place: the base value at this path (when an object) overlaid
-// with each child's document value, the child's value winning.
+// The extent of a rule-free subtree, built in place: the base value at this path (when an object) overlaid with
+// each child's document value, the child's value winning. Built bottom-up over an explicit stack, as the
+// recursion over a deep rule tree would run out of call stack.
 function docValue(node, base) {
-  if (node.children.size === 0) return base !== undefined ? base : objectOf();
-  const pairs = [];
-  if (base instanceof RegoObject) pairs.push(...base.entries());
-  for (const child of node.children.values()) {
-    pairs.push([child.key, docValue(child, storeGet(base, child.key))]);
+  const done = new Map();
+  const stack = [[node, base, false]];
+  while (stack.length > 0) {
+    const [n, b, expanded] = stack.pop();
+    if (n.children.size === 0) done.set(n, b !== undefined ? b : objectOf());
+    if (done.has(n)) continue;
+    if (!expanded) {
+      stack.push([n, b, true]);
+      for (const child of n.children.values()) stack.push([child, storeGet(b, child.key), false]);
+      continue;
+    }
+    const pairs = [];
+    if (b instanceof RegoObject) pairs.push(...b.entries());
+    for (const child of n.children.values()) pairs.push([child.key, done.get(child)]);
+    done.set(n, objectOf(pairs));
   }
-  return objectOf(pairs);
+  return done.get(node);
 }
 
 function extentOf(node, base, ctx) {
@@ -140,8 +174,7 @@ function extentOf(node, base, ctx) {
   return docValue(node, base);
 }
 
-// Whether the rule set at `node` answers the walk: yields the pairs and returns true, except for an object
-// rule set whose lookup leaves a Scalar segment's key undefined, which returns false (fall through).
+// Whether the rule set at `node` answers the walk: yields the pairs and returns true, except for an object rule set whose lookup leaves a Scalar segment's key undefined, which returns false (fall through).
 function* walkRuleSet(node, base, segments, pos, env) {
   const ruleSet = node.rules;
   if (pos < segments.length) {
@@ -185,17 +218,29 @@ function* walkUnboundVar(node, base, segments, pos, env) {
 
 /** The [value, env] pairs of walking the `data` document: `node` the tree node (or null), `base` the base value. */
 export function* walkData(node, base, segments, pos, env) {
-  if (node !== null && node.rules !== null) {
-    const answered = yield* walkRuleSet(node, base, segments, pos, env);
-    if (answered) return;
-  }
-  if (pos >= segments.length) {
-    if (node === null) {
-      if (base !== undefined) yield [base, env];
-    } else {
-      yield [extentOf(node, base, env.ctx), env];
+  // Ground segments are descended in a loop, the level's rule set consulted at each level as the recursive
+  // walk consults it; the first segment that can bind or branch hands the state to the general walk below.
+  let fellThrough = false;
+  for (;;) {
+    if (!fellThrough && node !== null && node.rules !== null) {
+      const answered = yield* walkRuleSet(node, base, segments, pos, env);
+      if (answered) return;
     }
-    return;
+    fellThrough = false;
+    if (pos >= segments.length) {
+      if (node === null) {
+        if (base !== undefined) yield [base, env];
+      } else yield [extentOf(node, base, env.ctx), env];
+      return;
+    }
+    const key = groundKey(segments[pos], env);
+    if (key === NOT_GROUND) break;
+    const child = childNodeOf(node, key);
+    const baseChild = storeGet(base, key);
+    if (child === null && baseChild === undefined) return;
+    node = child;
+    base = baseChild;
+    pos += 1;
   }
   const seg = segments[pos];
   if (seg.kind === 'Var' && env.lookup(seg.name) === undefined) {
@@ -215,30 +260,34 @@ function valueAtPath(value, path, idx) {
 }
 
 function dataValueAt(node, base, path, idx, ctx) {
-  if (node !== null && node.rules !== null) {
-    const ruleSet = node.rules;
-    if (idx < path.length) {
-      const looked = objectLookup(ruleSet, { kind: 'Scalar', value: path[idx] }, ctx);
-      if (looked !== undefined) return valueAtPath(looked, path, idx + 1);
-      const entry = ruleOf(ruleSet.kind);
-      const hasLookup = entry !== undefined && typeof entry !== 'function' && typeof entry.lookup === 'function';
-      if (!(ruleSet.kind === 'object' && hasLookup)) {
+  // The recursive reading, as a loop: a ground path thousands of keys long costs no call stack per key.
+  for (;;) {
+    if (node !== null && node.rules !== null) {
+      const ruleSet = node.rules;
+      let fallsThrough = false;
+      if (idx < path.length) {
+        const looked = objectLookup(ruleSet, { kind: 'Scalar', value: path[idx] }, ctx);
+        if (looked !== undefined) return valueAtPath(looked, path, idx + 1);
+        const entry = ruleOf(ruleSet.kind);
+        const hasLookup = entry !== undefined && typeof entry !== 'function' && typeof entry.lookup === 'function';
+        fallsThrough = ruleSet.kind === 'object' && hasLookup;
+      }
+      if (!fallsThrough) {
         const value = ruleValueOf(ruleSet, ctx);
         return value === undefined ? undefined : valueAtPath(value, path, idx);
       }
-    } else {
-      const value = ruleValueOf(ruleSet, ctx);
-      return value === undefined ? undefined : valueAtPath(value, path, idx);
     }
+    if (idx >= path.length) {
+      if (node === null) return base;
+      return extentOf(node, base, ctx);
+    }
+    const child = childNodeOf(node, path[idx]);
+    const baseChild = storeGet(base, path[idx]);
+    if (child === null && baseChild === undefined) return undefined;
+    node = child;
+    base = baseChild;
+    idx += 1;
   }
-  if (idx >= path.length) {
-    if (node === null) return base;
-    return extentOf(node, base, ctx);
-  }
-  const child = childNodeOf(node, path[idx]);
-  const baseChild = storeGet(base, path[idx]);
-  if (child === null && baseChild === undefined) return undefined;
-  return dataValueAt(child, baseChild, path, idx + 1, ctx);
 }
 
 /** The value at the ground `data` path `path` (an array of key values), rules evaluated, or undefined. */

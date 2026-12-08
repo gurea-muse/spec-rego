@@ -136,11 +136,60 @@ export function holds(v) {
   return v !== false;
 }
 
-function compositeKey(v) {
-  if (Array.isArray(v)) return `a[${v.map(keyOf).join(',')}]`;
-  if (v instanceof RegoObject) return `o{${v.entries().map(([k, x]) => `${keyOf(k)}:${keyOf(x)}`).join(',')}}`;
-  if (v instanceof RegoSet) return `S{${v.values().map(keyOf).join(',')}}`;
-  throw new InternalError(`not a Rego value: ${String(v)}`);
+// The key of a composite value, built bottom-up with an explicit stack rather than by recursion, so a
+// value nested thousands of levels deep does not run out of call stack. The pieces are the recursive
+// reader's: an array `a[k1,k2,…]`, an object `o{k1:v1,…}` over its sorted entries, a set `S{e1,…}` over
+// its sorted elements, a child's key by keyOf (cached, as the recursion cached it).
+function compositeKey(root) {
+  const out = [];
+  const stack = [{ v: root }];
+  while (stack.length > 0) {
+    const item = stack.pop();
+    if (item.join !== undefined) {
+      const n = item.n;
+      const parts = out.splice(out.length - n, n);
+      let text;
+      if (item.join === 'a') text = `a[${parts.join(',')}]`;
+      else if (item.join === 'S') text = `S{${parts.join(',')}}`;
+      else {
+        const pairs = [];
+        for (let i = 0; i < n; i += 2) pairs.push(`${parts[i]}:${parts[i + 1]}`);
+        text = `o{${pairs.join(',')}}`;
+      }
+      if (item.cache !== undefined) keys.set(item.cache, text);
+      out.push(text);
+      continue;
+    }
+    const v = item.v;
+    if (Array.isArray(v) || v instanceof RegoObject || v instanceof RegoSet) {
+      const cached = keys.get(v);
+      if (cached !== undefined) {
+        out.push(cached);
+        continue;
+      }
+    }
+    if (Array.isArray(v)) {
+      stack.push({ join: 'a', n: v.length, cache: v });
+      for (let i = v.length - 1; i >= 0; i--) stack.push({ v: v[i] });
+    } else if (v instanceof RegoObject) {
+      const entries = v.entries();
+      stack.push({ join: 'o', n: entries.length * 2, cache: v });
+      for (let i = entries.length - 1; i >= 0; i--) {
+        stack.push({ v: entries[i][1] });
+        stack.push({ v: entries[i][0] });
+      }
+    } else if (v instanceof RegoSet) {
+      const values = v.values();
+      stack.push({ join: 'S', n: values.length, cache: v });
+      for (let i = values.length - 1; i >= 0; i--) stack.push({ v: values[i] });
+    } else if (v === null) out.push('z');
+    else if (v === true) out.push('t');
+    else if (v === false) out.push('f');
+    else if (typeof v === 'string') out.push(`s${JSON.stringify(v)}`);
+    else if (v instanceof RegoNumber) out.push(`n${numberKey(v)}`);
+    else throw new InternalError(`not a Rego value: ${String(v)}`);
+  }
+  return out[0];
 }
 
 /** The canonical key of `v`'s value: two values share it exactly when compare() says they are equal. */
@@ -175,52 +224,50 @@ export function compareStrings(a, b) {
   return Math.sign(a.length - b.length);
 }
 
-function compareSequences(a, b) {
-  const len = Math.min(a.length, b.length);
-  for (let i = 0; i < len; i++) {
-    const c = compare(a[i], b[i]);
-    if (c !== 0) return c;
-  }
-  return Math.sign(a.length - b.length);
-}
-
-function compareObjects(a, b) {
-  const x = a.entries();
-  const y = b.entries();
-  const len = Math.min(x.length, y.length);
-  for (let i = 0; i < len; i++) {
-    const c = compare(x[i][0], y[i][0]) || compare(x[i][1], y[i][1]);
-    if (c !== 0) return c;
-  }
-  return Math.sign(x.length - y.length);
-}
-
-function compareSameType(type, a, b) {
-  switch (type) {
-    case 'null':
-      return 0;
-    case 'boolean':
-      return a === b ? 0 : a ? 1 : -1;
-    case 'number':
-      return compareNumbers(a, b);
-    case 'string':
-      return compareStrings(a, b);
-    case 'array':
-      return compareSequences(a, b);
-    case 'object':
-      return compareObjects(a, b);
-    default:
-      return compareSequences(a.values(), b.values());
-  }
-}
-
-/** OPA's total order of values: -1, 0 or 1. */
+// The comparison of two sequences (arrays, or a set's sorted elements, or an object's sorted entries
+// read as key-then-value): element by element, then by length. It runs on an explicit stack of pairs
+// still to compare, in the order the recursion compared them, so a value nested thousands of levels
+// deep does not run out of call stack; a {len} marker under a level's pairs applies that level's
+// length decision once every pair above it compared equal.
 export function compare(a, b) {
-  if (a === b) return 0;
-  const ta = typeName(a);
-  const tb = typeName(b);
-  if (ta !== tb) return TYPE_ORDER[ta] < TYPE_ORDER[tb] ? -1 : 1;
-  return compareSameType(ta, a, b);
+  const stack = [[a, b]];
+  while (stack.length > 0) {
+    const item = stack.pop();
+    if (!Array.isArray(item)) {
+      if (item.len[0] !== item.len[1]) return item.len[0] < item.len[1] ? -1 : 1;
+      continue;
+    }
+    const [x, y] = item;
+    if (x === y) continue;
+    const tx = typeName(x);
+    const ty = typeName(y);
+    if (tx !== ty) return TYPE_ORDER[tx] < TYPE_ORDER[ty] ? -1 : 1;
+    if (tx === 'null') continue;
+    if (tx === 'boolean') return x ? 1 : -1;
+    if (tx === 'number') {
+      const c = compareNumbers(x, y);
+      if (c !== 0) return c;
+      continue;
+    }
+    if (tx === 'string') {
+      const c = compareStrings(x, y);
+      if (c !== 0) return c;
+      continue;
+    }
+    const xs = tx === 'object' ? x.entries() : tx === 'array' ? x : x.values();
+    const ys = tx === 'object' ? y.entries() : tx === 'array' ? y : y.values();
+    stack.push({ len: [xs.length, ys.length] });
+    const n = Math.min(xs.length, ys.length);
+    for (let i = n - 1; i >= 0; i--) {
+      if (tx === 'object') {
+        stack.push([xs[i][1], ys[i][1]]);
+        stack.push([xs[i][0], ys[i][0]]);
+      } else {
+        stack.push([xs[i], ys[i]]);
+      }
+    }
+  }
+  return 0;
 }
 
 /** Whether `a` and `b` are the same value. */

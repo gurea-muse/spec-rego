@@ -95,11 +95,22 @@ export function parseCallArgs(p) {
   return args;
 }
 
+// `contains` is a keyword (the partial-set rule head) and also the builtin contains/2: right before a
+// touching `(` it is a call, as OPA reads it — `contains("fireplace", "repl")` in a body or a query.
+// Anywhere else the keyword in name position is refused, as are the other keywords.
+function isContainsCall(p, tok) {
+  if (tok.value !== 'contains') return false;
+  const next = p.peek(1);
+  return next.type === 'punct' && next.value === '(' && next.start === tok.end;
+}
+
 // A name and its ref suffixes: `data` and `input` alone are refs of their root document, every `_` a fresh
 // variable, and a keyword is a name only right before a `.` (`as.foo`).
 function parseName(p) {
   const tok = p.peek();
-  if (tok.type === 'keyword' && p.peek(1).value !== '.') p.fail(`unexpected keyword ${tok.value}`);
+  if (tok.type === 'keyword' && p.peek(1).value !== '.' && !isContainsCall(p, tok)) {
+    p.fail(`unexpected keyword ${tok.value}`);
+  }
   p.next();
   const name = tok.value;
   const head = name === '_' ? varNode(p.wildName(), tok.text) : varNode(name, tok.text);

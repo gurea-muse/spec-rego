@@ -45,11 +45,70 @@ class Reader {
     return true;
   }
 
+  // The value here, read with an explicit stack rather than by recursion, so a document nested
+  // thousands of levels deep does not run out of call stack. The failure points (and their offsets)
+  // are the recursive reader's: a bad first character, a key that is not a string, a missing ':' or
+  // a missing ',' or closing bracket where the value ends.
   value() {
-    this.skip();
+    const stack = [];
+    let result;
+    let have = false;
+    for (;;) {
+      if (!have) {
+        this.skip();
+        const ch = this.text[this.i];
+        if (ch === '[') {
+          this.i++;
+          if (this.eat(']')) {
+            result = arrayOf([]);
+            have = true;
+          } else {
+            stack.push({ arr: [] });
+          }
+          continue;
+        }
+        if (ch === '{') {
+          this.i++;
+          if (this.eat('}')) {
+            result = objectOf([]);
+            have = true;
+          } else {
+            stack.push({ obj: [], key: this.key() });
+          }
+          continue;
+        }
+        result = this.scalar();
+        have = true;
+        continue;
+      }
+      if (stack.length === 0) return result;
+      const top = stack[stack.length - 1];
+      if (top.arr !== undefined) top.arr.push(result);
+      else {
+        top.obj.push([top.key, result]);
+        top.key = undefined;
+      }
+      have = false;
+      if (this.eat(',')) {
+        if (top.obj !== undefined) top.key = this.key();
+        continue;
+      }
+      if (top.arr !== undefined) {
+        if (!this.eat(']')) this.fail("',' or ']'");
+        stack.pop();
+        result = arrayOf(top.arr);
+      } else {
+        if (!this.eat('}')) this.fail("',' or '}'");
+        stack.pop();
+        result = objectOf(top.obj);
+      }
+      have = true;
+    }
+  }
+
+  // A scalar value: a string, a number or one of the three literals.
+  scalar() {
     const ch = this.text[this.i];
-    if (ch === '{') return this.object();
-    if (ch === '[') return this.array();
     if (ch === '"') return this.string();
     if (ch === '-' || (ch >= '0' && ch <= '9')) return this.number();
     for (const [word, v] of LITERALS) {
@@ -59,6 +118,15 @@ class Reader {
       }
     }
     return this.fail('a value');
+  }
+
+  // An object key and its ':', as the recursive reader read them.
+  key() {
+    this.skip();
+    if (this.text[this.i] !== '"') this.fail('a key');
+    const key = this.string();
+    if (!this.eat(':')) this.fail("':'");
+    return key;
   }
 
   number() {
@@ -104,30 +172,6 @@ class Reader {
     return out.toWellFormed();
   }
 
-  array() {
-    this.i++;
-    const items = [];
-    if (this.eat(']')) return arrayOf(items);
-    do items.push(this.value());
-    while (this.eat(','));
-    if (!this.eat(']')) this.fail("',' or ']'");
-    return arrayOf(items);
-  }
-
-  object() {
-    this.i++;
-    const pairs = [];
-    if (this.eat('}')) return objectOf(pairs);
-    do {
-      this.skip();
-      if (this.text[this.i] !== '"') this.fail('a key');
-      const key = this.string();
-      if (!this.eat(':')) this.fail("':'");
-      pairs.push([key, this.value()]);
-    } while (this.eat(','));
-    if (!this.eat('}')) this.fail("',' or '}'");
-    return objectOf(pairs);
-  }
 }
 
 /** The Rego value of the JSON text `text`. */
