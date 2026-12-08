@@ -221,7 +221,9 @@ function readString(sc, from) {
       sc.bump();
       return sc.token('string', parts.join(''), from);
     }
-    if (ch === '\n' || ch === '\r') fail('invalid string: newline in string');
+    // Only a raw newline ends a string in error: any other character, a carriage return and the
+    // remaining control characters included, is the string's own, as OPA's scanner reads it.
+    if (ch === '\n') fail('invalid string: newline in string');
     if (ch === '\\') readEscape(sc, parts);
     else {
       parts.push(ch);

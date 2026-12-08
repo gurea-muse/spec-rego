@@ -2,9 +2,10 @@
 // This file talks to the parser core only through the parser object `p` it is handed, and imports only core, so
 // parser.js can own the Parser class and the literal/body grammar without an import cycle.
 
+import { CODES } from '../core/errors.js';
 import { num } from '../core/number.js';
 import { syntaxOf } from '../core/registry.js';
-import { INFIX, ROOT_DOCUMENTS, tokenKey } from '../core/syntax.js';
+import { INFIX, ROOT_DOCUMENTS, TERM_POWER, tokenKey } from '../core/syntax.js';
 
 function scalar(value, text) {
   return { kind: 'Scalar', value, text };
@@ -142,11 +143,26 @@ function parseParen(p) {
   if (p.at(',')) {
     const entry = syntaxOf('infix', 'in');
     if (entry !== undefined) {
+      // The comma is the member form's only when a second operand and `in` follow it (read aside,
+      // then rewound); otherwise it stays unread and the `)` expected below refuses it, as OPA does.
+      // A stub's refusal while reading the operand aside means the operand is another leaf's
+      // construct (a nested `in`, a collection): the comma is handed over as before.
       const mark = p.mark();
-      const comma = p.next();
-      const handed = entry(p, inner, comma);
-      if (handed === null || handed === undefined) p.reset(mark);
-      else node = handed;
+      let member;
+      try {
+        p.next();
+        p.parseTerm(TERM_POWER);
+        member = p.at('in') && p.peek(1).value !== '.';
+      } catch (err) {
+        member = err !== null && err !== undefined && err.code === CODES.notImplemented;
+      }
+      p.reset(mark);
+      if (member) {
+        const comma = p.next();
+        const handed = entry(p, inner, comma);
+        if (handed === null || handed === undefined) p.fail('unexpected , token');
+        node = handed;
+      }
     }
   }
   p.expect(')');
@@ -194,7 +210,29 @@ function parseSetCall(p, tok) {
   return entry(p, tok);
 }
 
+const CLOSER_OF = { '[': ']', '{': '}', '(': ')' };
+
+// A `[` / `{` term is its leaf's to read, but a text whose brackets never close (or close awry) is a
+// parse error whatever the leaf would have made of the term: OPA reads the whole term before judging
+// it, and a term cut off by the end of the text is refused by the grammar. The tokens are already
+// lexed, so strings and comments cannot upset the count.
+function checkTermBracketed(p) {
+  const want = [];
+  for (let i = p.pos; i < p.tokens.length; i += 1) {
+    const t = p.tokens[i];
+    if (t.type === 'eof') p.fail('unterminated term');
+    if (t.type !== 'punct') continue;
+    if (CLOSER_OF[t.value] !== undefined) want.push(CLOSER_OF[t.value]);
+    else if (t.value === ']' || t.value === '}' || t.value === ')') {
+      if (want.pop() !== t.value) p.fail('mismatched closing bracket');
+      if (want.length === 0) return;
+    }
+  }
+  p.fail('unterminated term');
+}
+
 function parseRegisteredTerm(p, tok) {
+  if (tok.type === 'punct' && (tok.value === '[' || tok.value === '{')) checkTermBracketed(p);
   const entry = syntaxOf('term', tokenKey(tok));
   if (entry !== undefined) {
     p.next();

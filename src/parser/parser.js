@@ -5,7 +5,7 @@
 
 import { CODES, regoError } from '../core/errors.js';
 import { syntaxOf } from '../core/registry.js';
-import { ASSIGN, UNIFY, tokenKey } from '../core/syntax.js';
+import { ASSIGN, TERM_POWER, UNIFY, tokenKey } from '../core/syntax.js';
 import { tokenize } from '../lexer/lexer.js';
 import { parseModuleImpl } from './rules.js';
 import { parseRefImpl, parseTermImpl } from './terms.js';
@@ -144,16 +144,35 @@ function isRootRef(term) {
     && (term.head.name === 'data' || term.head.name === 'input');
 }
 
+// Whether the `,` at hand opens the member form `a, b in xs`: read the second operand aside (an
+// operand only, no infix climbing) and ask whether `in` follows it. Anything else makes the comma
+// OPA's parse error, whatever the membership leaf would have done with a well-formed one. A stub's
+// refusal while reading the operand aside (a nested `in`, a collection term) means the operand is
+// some other leaf's construct, whose form this cannot judge: the comma is handed over as before.
+function commaOpensMember(p) {
+  const mark = p.mark();
+  let member;
+  try {
+    p.next();
+    p.parseTerm(TERM_POWER);
+    member = p.at('in') && p.peek(1).value !== '.';
+  } catch (err) {
+    member = err !== null && err !== undefined && err.code === CODES.notImplemented;
+  }
+  p.reset(mark);
+  return member;
+}
+
 function parseExprLiteral(p, start) {
   let first = p.parseTerm(0);
   if (p.at(',')) {
     const entry = syntaxOf('infix', 'in');
     if (entry !== undefined) {
-      const mark = p.mark();
+      if (!commaOpensMember(p)) p.fail('unexpected , token');
       const comma = p.next();
       const node = entry(p, first, comma);
-      if (node === null || node === undefined) p.reset(mark);
-      else return finishLiteral(p, node, start);
+      if (node === null || node === undefined) p.fail('unexpected , token');
+      return finishLiteral(p, node, start);
     }
   }
   let term = first;
@@ -168,6 +187,16 @@ function parseExprLiteral(p, start) {
 
 function parseLiteralImpl(p) {
   const start = p.peek();
+  // A keyword that opens a literal (`not`, `some`, `every`) with no operand after it — the text ends,
+  // or a separator or closer follows — is a parse error in OPA, whatever the keyword's leaf makes of a
+  // well-formed literal; the refusal is the grammar's, so it is made here before the leaf is handed it.
+  if (start.type === 'keyword' && (start.value === 'not' || start.value === 'some' || start.value === 'every')) {
+    const after = p.peek(1);
+    const key = tokenKey(after);
+    if (after.type === 'eof' || key === ';' || key === '}' || key === ')' || key === ']' || key === ',') {
+      p.fail(`unexpected ${after.type === 'eof' ? 'eof' : key} token`);
+    }
+  }
   const entry = syntaxOf('literal', tokenKey(start));
   if (entry !== undefined) {
     p.next();

@@ -72,12 +72,15 @@ function collectDeclared(body, base) {
 }
 
 function withDeclared(ctx, declared) {
-  return { tree: ctx.tree, pkgValues: ctx.pkgValues, imports: ctx.imports, declared };
+  return { ...ctx, declared };
 }
 
 function resolveVar(node, ctx) {
   const name = node.name;
   if (ctx.declared.has(name) || name === 'data' || name === 'input') return node;
+  // A name in the query is a variable, never a rule: the query has no package to resolve it against,
+  // so a variable that happens to share a package's name stays a variable.
+  if (ctx.query === true) return node;
   const imp = ctx.imports.get(name);
   if (imp !== undefined) {
     return { kind: 'Ref', head: imp.head, path: [...imp.path], text: node.text };
@@ -97,7 +100,7 @@ function resolveRef(node, ctx) {
     return node;
   }
   const name = head.name;
-  if (name === 'data' || name === 'input' || ctx.declared.has(name)) {
+  if (name === 'data' || name === 'input' || ctx.declared.has(name) || ctx.query === true) {
     node.path = resolvedPath;
     return node;
   }
@@ -288,6 +291,7 @@ export function resolveProgram(program) {
     pkgValues: [],
     imports: new Map(),
     declared: collectDeclared(program.query, new Set()),
+    query: true,
   };
   resolveBody(program.query, queryCtx);
 }

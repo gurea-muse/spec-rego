@@ -40,18 +40,52 @@ function parsePackage(p) {
   return readDotted(p, head, [scalarSeg(first)], start);
 }
 
+// The two roots whose path is a fixed form: `rego` is exactly `rego.v1` or `rego.v2`, and a `future`
+// path runs through `future.keywords` (further names may follow that one).
+function checkImportPath(p, root, path) {
+  if (root === 'rego' && !(path.length === 1 && (path[0].value === 'v1' || path[0].value === 'v2'))) {
+    p.fail('invalid import, must be one of: `rego.v1`, `rego.v2`');
+  }
+  if (root === 'future' && !(path.length >= 1 && path[0].value === 'keywords')) {
+    p.fail('invalid import, must be `future.keywords`');
+  }
+}
+
+// An import's path, as OPA's parser reads it: it must begin with `data`, `input`, `rego` or `future`;
+// `rego` must be exactly `rego.v1` or `rego.v2`, and `future` must be `future.keywords` (further names
+// may follow). A `data` / `input` path may also hold `["string"]` segments; any other bracketed
+// segment — a variable, a number — is refused here, as OPA refuses it.
 function parseImport(p) {
   const start = p.next();
   const first = readName(p, 'an import path');
-  const head = { kind: 'Var', name: first.value, text: first.text };
-  const path = readDotted(p, head, [], start);
+  const root = first.value;
+  if (root !== 'data' && root !== 'input' && root !== 'rego' && root !== 'future') {
+    p.fail(`unexpected import path, must begin with one of: {data, future, input, rego}, got: ${root}`);
+  }
+  const head = { kind: 'Var', name: root, text: first.text };
+  const path = [];
+  for (;;) {
+    if (readDotSegment(p, path)) continue;
+    if ((root === 'data' || root === 'input') && p.at('[') && p.peek().start === p.lastEnd()) {
+      p.next();
+      const seg = p.peek();
+      if (seg.type !== 'string') p.fail('expected a string in an import path');
+      p.next();
+      path.push(scalarSeg(seg));
+      p.expect(']');
+      continue;
+    }
+    break;
+  }
+  checkImportPath(p, root, path);
+  const ref = { kind: 'Ref', head, path, text: p.text(start) };
   let alias = null;
   if (p.accept('as') !== null) {
     const tok = p.peek();
     if (tok.type !== 'ident') p.fail('expected an alias name after as');
     alias = p.next().value;
   }
-  return { kind: 'Import', path, alias, text: p.text(start) };
+  return { kind: 'Import', path: ref, alias, text: p.text(start) };
 }
 
 function logicOf(imports) {
@@ -130,6 +164,16 @@ function checkTail(p, opts, part) {
   }
 }
 
+// A head the tail leaves bare — no value, no `contains` key, no `if`, and not a call (a call head
+// alone is a function whose value is true; a default rule and an `else` link stand without these) —
+// is no rule at all: OPA refuses the name it started from.
+function checkBareHead(p, opts, head, part) {
+  if (opts.isDefault || opts.isElse) return;
+  if (part.value === null && part.key === null && !part.hasIf && head.args === null) {
+    p.fail('var cannot be used for rule name');
+  }
+}
+
 // The tail of a rule (or of one `else` link): [contains | := | = term] [if] [body], then the `else` chain.
 // An `else` hangs only off a complete or function rule (or link) that has an `if` and a body: anywhere
 // else the word is no keyword of the tail, and the module loop refuses it as a rule name, which is OPA's
@@ -149,6 +193,7 @@ function parseTail(p, start, head, opts) {
   const hasIf = p.at('if') && p.peek(1).value !== '.' ? p.accept('if') !== null : false;
   const [body, hasBody] = readTailBody(p, hasIf);
   checkTail(p, opts, { hasIf, hasBody, value, key });
+  checkBareHead(p, opts, head, { value, key, hasIf });
   const kind = kindOf(head, key);
   let elseNode = null;
   if ((kind === 'complete' || kind === 'function') && hasIf && p.at('else') && p.peek(1).value !== '.') {

@@ -136,6 +136,24 @@ export function holds(v) {
   return v !== false;
 }
 
+// The key of one finished level of compositeKey: the top `item.n` texts of `out` joined into the
+// level's own text (an array's, an object's over its sorted entries, a set's over its elements),
+// cached for the value it came from and pushed back.
+function joinKey(item, out) {
+  const n = item.n;
+  const parts = out.splice(out.length - n, n);
+  let text;
+  if (item.join === 'a') text = `a[${parts.join(',')}]`;
+  else if (item.join === 'S') text = `S{${parts.join(',')}}`;
+  else {
+    const pairs = [];
+    for (let i = 0; i < n; i += 2) pairs.push(`${parts[i]}:${parts[i + 1]}`);
+    text = `o{${pairs.join(',')}}`;
+  }
+  if (item.cache !== undefined) keys.set(item.cache, text);
+  out.push(text);
+}
+
 // The key of a composite value, built bottom-up with an explicit stack rather than by recursion, so a
 // value nested thousands of levels deep does not run out of call stack. The pieces are the recursive
 // reader's: an array `a[k1,k2,…]`, an object `o{k1:v1,…}` over its sorted entries, a set `S{e1,…}` over
@@ -146,18 +164,7 @@ function compositeKey(root) {
   while (stack.length > 0) {
     const item = stack.pop();
     if (item.join !== undefined) {
-      const n = item.n;
-      const parts = out.splice(out.length - n, n);
-      let text;
-      if (item.join === 'a') text = `a[${parts.join(',')}]`;
-      else if (item.join === 'S') text = `S{${parts.join(',')}}`;
-      else {
-        const pairs = [];
-        for (let i = 0; i < n; i += 2) pairs.push(`${parts[i]}:${parts[i + 1]}`);
-        text = `o{${pairs.join(',')}}`;
-      }
-      if (item.cache !== undefined) keys.set(item.cache, text);
-      out.push(text);
+      joinKey(item, out);
       continue;
     }
     const v = item.v;
@@ -224,6 +231,17 @@ export function compareStrings(a, b) {
   return Math.sign(a.length - b.length);
 }
 
+// -1, 0 or 1 for two values of one scalar type (the caller has already told them apart from a
+// composite type, and apart from each other: a boolean pair here is one true and one false); null
+// when the type is composite and the caller must walk the pair.
+function compareScalar(tx, x, y) {
+  if (tx === 'null') return 0;
+  if (tx === 'boolean') return x ? 1 : -1;
+  if (tx === 'number') return compareNumbers(x, y);
+  if (tx === 'string') return compareStrings(x, y);
+  return null;
+}
+
 // The comparison of two sequences (arrays, or a set's sorted elements, or an object's sorted entries
 // read as key-then-value): element by element, then by length. It runs on an explicit stack of pairs
 // still to compare, in the order the recursion compared them, so a value nested thousands of levels
@@ -242,16 +260,9 @@ export function compare(a, b) {
     const tx = typeName(x);
     const ty = typeName(y);
     if (tx !== ty) return TYPE_ORDER[tx] < TYPE_ORDER[ty] ? -1 : 1;
-    if (tx === 'null') continue;
-    if (tx === 'boolean') return x ? 1 : -1;
-    if (tx === 'number') {
-      const c = compareNumbers(x, y);
-      if (c !== 0) return c;
-      continue;
-    }
-    if (tx === 'string') {
-      const c = compareStrings(x, y);
-      if (c !== 0) return c;
+    const scalar = compareScalar(tx, x, y);
+    if (scalar !== null) {
+      if (scalar !== 0) return scalar;
       continue;
     }
     const xs = tx === 'object' ? x.entries() : tx === 'array' ? x : x.values();
