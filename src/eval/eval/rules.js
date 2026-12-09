@@ -11,7 +11,7 @@
 
 import { formatPath } from '../../compiler/modules/tree.js';
 import { Env } from '../../core/env.js';
-import { CODES, notImplemented, regoError } from '../../core/errors.js';
+import { CODES, regoError } from '../../core/errors.js';
 import { evalBody, evaluate } from '../../core/eval.js';
 import { isInteger, num, toBigInt } from '../../core/number.js';
 import { textOf } from '../../core/text.js';
@@ -140,27 +140,12 @@ function conflictError(ruleSet, perDef) {
   return regoError(CODES.evalConflict, `rule ${formatPath(ruleSet.path)} produced conflicting values:\n  ${lines.join('\n  ')}`);
 }
 
-// The head forms the later leaves own, refused when a rule set's value is read, so those leaves'
-// cases keep failing on this leaf's shim: a head whose first written step is ground
-// (p.q := 1, p["a"] := 1) is the reference head of L007 (a complete rule) or L018 (the partial
-// kinds); an else chain is L017's; an `=` head is L007's plain complete rule. Extent building
-// reads rule values through the same door, so a package holding such a rule refuses as a whole.
-function checkGroundHead(ruleSet) {
-  for (const rule of ruleSet.rules) {
-    if (rule.ref.path.length > 0 && rule.ref.path[0].kind === 'Scalar') {
-      throw notImplemented(ruleSet.kind === 'complete' ? 'L007-complete' : 'L018-ref-heads');
-    }
-  }
-}
-
-function checkHeadForms(ruleSet) {
-  checkGroundHead(ruleSet);
-  for (const rule of ruleSet.rules) {
-    if (rule.else !== null) throw notImplemented('L017-else');
-    if (ruleSet.kind === 'complete' && rule.assign !== true && rule.value !== null) {
-      throw notImplemented('L007-complete');
-    }
-  }
+function defaultValue(ruleSet, ctx) {
+  const rule = ruleSet.default;
+  if (rule === null) return undefined;
+  if (rule.value === null) return true;
+  for (const [value] of evaluate(rule.value, Env.of(ctx))) return value;
+  return undefined;
 }
 
 function evalComplete(ruleSet, ctx) {
@@ -169,11 +154,7 @@ function evalComplete(ruleSet, ctx) {
   for (const [value] of perDef.flat()) {
     if (!distinct.some((v) => equal(v, value))) distinct.push(value);
   }
-  // A default that answers because no definition yielded a value is L008's rule, not this leaf's.
-  if (distinct.length === 0) {
-    if (ruleSet.default !== null) throw notImplemented('L008-default');
-    return undefined;
-  }
+  if (distinct.length === 0) return defaultValue(ruleSet, ctx);
   if (distinct.length > 1) throw conflictError(ruleSet, perDef);
   return distinct[0];
 }
@@ -224,7 +205,6 @@ function evalObject(ruleSet, ctx) {
 
 /** The whole value of a complete, set or object rule set under `ctx`, or undefined. */
 export function ruleSetValue(ruleSet, ctx) {
-  checkHeadForms(ruleSet);
   const cached = ctx.cache.get(ruleSet);
   if (cached !== undefined) return cached === UNDEFINED ? undefined : cached;
   enterRule(ruleSet, ctx);
@@ -248,7 +228,6 @@ export function ruleSetValue(ruleSet, ctx) {
  * conflict on another key raises nothing, as OPA's lookup reads one key alone.
  */
 export function ruleSetLookup(ruleSet, key, ctx) {
-  checkGroundHead(ruleSet);
   enterRule(ruleSet, ctx);
   try {
     let found;

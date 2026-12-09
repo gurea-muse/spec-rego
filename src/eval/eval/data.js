@@ -1,7 +1,9 @@
-// L005-eval, data: walking the `data` document (the rule tree over the base document), and a node's extent.
+// L005-eval, data: walking the `data` document (the rule tree over the base document), and a node's
+// extent. Imported by ref.js; imports only core, the compiler's modules stage and ./rules.js (the walk
+// of plain values and the values of rule sets).
 
 import { evaluate } from '../../core/eval.js';
-import { InternalError, notImplemented } from '../../core/errors.js';
+import { InternalError } from '../../core/errors.js';
 import { num } from '../../core/number.js';
 import { ruleOf } from '../../core/registry.js';
 import { RegoObject, isNumber, keyOf, objectOf } from '../../core/value.js';
@@ -24,6 +26,8 @@ export function storeGet(base, key) {
   return undefined;
 }
 
+// A store index is the key's text as a plain decimal: optional sign, digits, an optional all-zero fraction
+// (`1`, `01`, `+1`, `1.0`, `1.` index; `1e2`, `1.5`, ` 1` do not). A number key acts by its exact text.
 export function storeIndex(key) {
   let text;
   if (typeof key === 'string') text = key;
@@ -65,6 +69,9 @@ function ruleValueOf(ruleSet, ctx) {
   throw new InternalError(`rule kind ${ruleSet.kind} has no value evaluator`);
 }
 
+// For an object rule set and a Scalar next segment: the set's value at that key (rules.js's lookup,
+// which reads the one key alone), or undefined when the set leaves the key undefined (the caller then
+// falls through to the children and the base document).
 function objectLookup(ruleSet, seg, ctx) {
   if (ruleSet.kind !== 'object' || seg.kind !== 'Scalar') return undefined;
   return ruleSetLookup(ruleSet, seg.value, ctx);
@@ -80,7 +87,9 @@ function subtreeHasRules(node) {
   return false;
 }
 
-// The extent of a rule-free subtree: the base value overlaid with each child's document value.
+// The extent of a rule-free subtree, built in place: the base value at this path (when an object) overlaid with
+// each child's document value, the child's value winning. Built bottom-up over an explicit stack, as the
+// recursion over a deep rule tree would run out of call stack.
 function docValue(node, base) {
   const done = new Map();
   const stack = [[node, base, false]];
@@ -106,6 +115,9 @@ function extentOf(node, base, ctx) {
   return extentWithRules(node, base, ctx);
 }
 
+// The extent of a subtree that holds rules, built bottom-up over an explicit stack as docValue builds
+// the rule-free one: a rule-free child keeps docValue's value, a child holding rules is read by
+// nodeExtent, whose undefined means the child is no document and leaves no key in its parent.
 function extentWithRules(node, base, ctx) {
   const done = new Map();
   const stack = [[node, base, false]];
@@ -127,7 +139,11 @@ function extentWithRules(node, base, ctx) {
 }
 
 // One node's extent in a subtree that holds rules. A base value at a rule's own path is a compile
-// error (src/index.js checks it before any evaluation), so a node holding rules merges no base value.
+// error (src/index.js checks it before any evaluation), so a node holding rules merges no base value:
+// an object rule's value merges over the node's children, a complete or set rule's value stands
+// alone, and a function rule set is no document at all (OPA keeps functions out of the data document).
+// An undefined complete rule with nothing below it is likewise no document: undefined, which the
+// parent reads as no key. Any other node is docValue's merge, of the base value and its children.
 function nodeExtent(node, base, ctx, childValue) {
   const rules = node.rules;
   if (rules !== null && rules.kind === 'object') {
@@ -155,13 +171,12 @@ function nodeExtent(node, base, ctx, childValue) {
   return objectOf(pairs);
 }
 
-// Whether the rule set at `node` answers the walk (an object lookup miss returns false).
+// Whether the rule set at `node` answers the walk: yields the pairs and returns true, except for an object rule set whose lookup leaves a Scalar segment's key undefined, which returns false (fall through).
+// An object rule set answers any other step — the walk's end, or a segment that can bind or branch —
+// with the node's whole extent, as its value merges over the node's children; a Scalar step is read by
+// the key-scoped lookup instead, so an unrelated key's conflict stays unread.
 function* walkRuleSet(node, base, segments, pos, env) {
   const ruleSet = node.rules;
-  // The reads the later leaves own, refused at the walk: a set rule's value (L009), an object
-  // rule's whole value (L010), a walk through a complete rule's value (L019's virtual document).
-  if (ruleSet.kind === 'set' && pos >= segments.length) throw notImplemented('L009-partial-set');
-  if (ruleSet.kind === 'object' && pos >= segments.length) throw notImplemented('L010-partial-object');
   if (pos < segments.length) {
     const looked = objectLookup(ruleSet, segments[pos], env.ctx);
     if (looked !== undefined) {
@@ -171,14 +186,7 @@ function* walkRuleSet(node, base, segments, pos, env) {
     if (ruleSet.kind === 'object' && segments[pos].kind === 'Scalar') return false;
   }
   const value = ruleSet.kind === 'object' ? extentOf(node, base, env.ctx) : ruleValueOf(ruleSet, env.ctx);
-  if (value === undefined) return true;
-  // A walk into a defined complete or set value is the later leaves' read; a miss is undefined.
-  if (pos < segments.length && ruleSet.kind !== 'object') {
-    const it = walkValue(value, segments, pos, env)[Symbol.iterator]();
-    if (!it.next().done) throw notImplemented(ruleSet.kind === 'set' ? 'L009-partial-set' : 'L019-virtual-docs');
-    return true;
-  }
-  yield* walkValue(value, segments, pos, env);
+  if (value !== undefined) yield* walkValue(value, segments, pos, env);
   return true;
 }
 
@@ -202,7 +210,8 @@ function* walkUnboundVar(node, base, segments, pos, env) {
   };
   if (node !== null) {
     for (const child of node.children.values()) {
-      // A child holding only a function rule set is no document key (OPA keeps functions out).
+      // A child holding only a function rule set is no document key: OPA keeps functions out of the
+      // data document, so an unbound variable does not enumerate it.
       if (child.rules !== null && child.rules.kind === 'function' && child.children.size === 0) continue;
       add(child.key);
     }
@@ -213,6 +222,8 @@ function* walkUnboundVar(node, base, segments, pos, env) {
 
 /** The [value, env] pairs of walking the `data` document: `node` the tree node (or null), `base` the base value. */
 export function* walkData(node, base, segments, pos, env) {
+  // Ground segments are descended in a loop, the level's rule set consulted at each level as the recursive
+  // walk consults it; the first segment that can bind or branch hands the state to the general walk below.
   let fellThrough = false;
   for (;;) {
     if (!fellThrough && node !== null && node.rules !== null) {
@@ -252,32 +263,21 @@ function valueAtPath(value, path, idx) {
   return current;
 }
 
-const FALL_THROUGH = Symbol('fall-through');
-
-// The reading at a node holding rules (see walkRuleSet for the levers), or FALL_THROUGH.
-function valueAtRuleNode(node, base, path, idx, ctx) {
-  const ruleSet = node.rules;
-  if (ruleSet.kind === 'set' && idx >= path.length) throw notImplemented('L009-partial-set');
-  if (ruleSet.kind === 'object' && idx >= path.length) throw notImplemented('L010-partial-object');
-  if (idx < path.length) {
-    const looked = objectLookup(ruleSet, { kind: 'Scalar', value: path[idx] }, ctx);
-    if (looked !== undefined) return valueAtPath(looked, path, idx + 1);
-    if (ruleSet.kind === 'object') return FALL_THROUGH;
-  }
-  const value = ruleSet.kind === 'object' ? extentOf(node, base, ctx) : ruleValueOf(ruleSet, ctx);
-  if (value === undefined) return undefined;
-  const found = valueAtPath(value, path, idx);
-  if (idx < path.length && found !== undefined && ruleSet.kind !== 'object') {
-    throw notImplemented(ruleSet.kind === 'set' ? 'L009-partial-set' : 'L019-virtual-docs');
-  }
-  return found;
-}
-
 function dataValueAt(node, base, path, idx, ctx) {
+  // The recursive reading, as a loop: a ground path thousands of keys long costs no call stack per key.
   for (;;) {
     if (node !== null && node.rules !== null) {
-      const found = valueAtRuleNode(node, base, path, idx, ctx);
-      if (found !== FALL_THROUGH) return found;
+      const ruleSet = node.rules;
+      let fallsThrough = false;
+      if (idx < path.length) {
+        const looked = objectLookup(ruleSet, { kind: 'Scalar', value: path[idx] }, ctx);
+        if (looked !== undefined) return valueAtPath(looked, path, idx + 1);
+        fallsThrough = ruleSet.kind === 'object';
+      }
+      if (!fallsThrough) {
+        const value = ruleSet.kind === 'object' ? extentOf(node, base, ctx) : ruleValueOf(ruleSet, ctx);
+        return value === undefined ? undefined : valueAtPath(value, path, idx);
+      }
     }
     if (idx >= path.length) {
       if (node === null) return base;
@@ -292,7 +292,7 @@ function dataValueAt(node, base, path, idx, ctx) {
   }
 }
 
-// The value at the ground `data` path `path` (an array of key values), rules evaluated, or undefined.
+/** The value at the ground `data` path `path` (an array of key values), rules evaluated, or undefined. */
 export function dataAt(path, env) {
   const ctx = env.ctx;
   const tree = ctx.program === undefined || ctx.program === null ? null : ctx.program.tree;
