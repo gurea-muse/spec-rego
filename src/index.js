@@ -9,6 +9,7 @@ import { Context, Env } from './core/env.js';
 import { evalBody, evaluate, first } from './core/eval.js';
 import { parseJSON } from './core/json.js';
 import { EMPTY_OBJECT, RegoObject, isNumber, keyOf } from './core/value.js';
+import { checkQueryRefs } from './compiler/modules/refcheck.js';
 import { storeGet, storeIndex } from './eval/eval/data.js';
 import { parseModule, parseQuery } from './parser/parser.js';
 import { resultSet } from './result.js';
@@ -118,6 +119,7 @@ export function rego(args = {}) {
   const parsedModules = modules.map((text, index) => parseModule(text, index));
   const queryBody = parseQuery(query === undefined ? '' : query);
   const program = compileProgram(parsedModules, queryBody);
+  checkQueryRefs(program);
   if (queryBody.length === 0) throw regoError(CODES.compile, 'empty query cannot be compiled');
   const dataVal = data === undefined ? EMPTY_OBJECT : parseJSON(data);
   const inputVal = input === undefined ? undefined : parseJSON(input);

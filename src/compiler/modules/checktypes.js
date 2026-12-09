@@ -222,6 +222,15 @@ function checkCallTypes(node, stmt, ctx) {
   if (capture !== null) checkKinds(name, capture, kindsOfType(entry.decl.result), ctx);
 }
 
+function visitScoped(node, ctx) {
+  if (node.domain !== null && node.domain !== undefined) visit(node.domain, false, ctx);
+  if (node.key !== null && node.key !== undefined) visit(node.key, false, ctx);
+  if (node.value !== null && node.value !== undefined) visit(node.value, false, ctx);
+  const inner = { ...ctx, vars: bodyVars(node.body ?? [], ctx.vars, ctx.tree) };
+  if (node.term !== null && node.term !== undefined) visit(node.term, false, inner);
+  visit(node.body, false, inner);
+}
+
 // A post-order walk for the type errors: a call's own arguments are read before the call itself,
 // so of nested calls the inner one's error stands, as in OPA. A literal's own term is a call in
 // statement position; every other call is in term position.
@@ -240,12 +249,7 @@ function visit(node, stmt, ctx) {
     return;
   }
   if (SCOPED.has(node.kind)) {
-    if (node.domain !== null && node.domain !== undefined) visit(node.domain, false, ctx);
-    if (node.key !== null && node.key !== undefined) visit(node.key, false, ctx);
-    if (node.value !== null && node.value !== undefined) visit(node.value, false, ctx);
-    const inner = { ...ctx, vars: bodyVars(node.body ?? [], ctx.vars, ctx.tree) };
-    if (node.term !== null && node.term !== undefined) visit(node.term, false, inner);
-    visit(node.body, false, inner);
+    visitScoped(node, ctx);
     return;
   }
   if (node.kind === 'Call') {
