@@ -238,7 +238,7 @@ function parseTail(p, start, head, opts) {
   if (kind === 'object' && key === null) key = head.ref.path[head.ref.path.length - 1];
   return {
     kind, default: opts.isDefault, ref: head.ref, args: head.args, key, value, assign,
-    body, else: elseNode, module: opts.module, text: p.text(start),
+    body, else: elseNode, module: opts.module, text: p.text(start), line: start.line,
   };
 }
 

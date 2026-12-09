@@ -8,7 +8,8 @@ import { CODES, regoError } from './core/errors.js';
 import { Context, Env } from './core/env.js';
 import { evalBody, evaluate, first } from './core/eval.js';
 import { parseJSON } from './core/json.js';
-import { EMPTY_OBJECT } from './core/value.js';
+import { EMPTY_OBJECT, RegoObject, isNumber, keyOf } from './core/value.js';
+import { storeGet, storeIndex } from './eval/eval/data.js';
 import { parseModule, parseQuery } from './parser/parser.js';
 import { resultSet } from './result.js';
 
@@ -55,6 +56,62 @@ function normalRows(body, env0) {
   return rows;
 }
 
+// The paths of the program's rule sets (a rule's place: its package's path, its head's name, the head
+// ref's ground segments), each once, in the order OPA's compiler visits them: modules in file-name
+// order (module-10.rego before module-2.rego), a module's rules in source order.
+function ruleSetPaths(program) {
+  const ordered = program.modules
+    .map((mod, index) => ({ mod, name: `module-${index}.rego` }))
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  const seen = new Set();
+  const paths = [];
+  for (const { mod } of ordered) {
+    for (const rule of mod.rules) {
+      const values = mod.package.path.map((seg) => seg.value);
+      values.push(rule.ref.head.name);
+      for (const seg of rule.ref.path) {
+        if (seg.kind !== 'Scalar') break;
+        values.push(seg.value);
+      }
+      const key = JSON.stringify(values.map((v) => keyOf(v)));
+      if (seen.has(key)) continue;
+      seen.add(key);
+      paths.push(values);
+    }
+  }
+  return paths;
+}
+
+// Whether the base document blocks a rule set's path: a value at the path itself, or a value on the
+// way that the path cannot pass through (a scalar, or an array the next segment does not index into).
+function baseBlocks(base, path) {
+  let cur = base;
+  for (const seg of path) {
+    if (cur === undefined) return false;
+    if (cur instanceof RegoObject) {
+      cur = storeGet(cur, seg);
+    } else if (Array.isArray(cur)) {
+      const idx = storeIndex(seg);
+      if (idx === null || idx < 0n || idx >= BigInt(cur.length)) return true;
+      cur = cur[Number(idx)];
+    } else {
+      return true;
+    }
+  }
+  return cur !== undefined;
+}
+
+// OPA's compile error for a rule over base data: no rule set may sit on a path the base document
+// already fills, whatever the query asks, so it is checked before any evaluation.
+function checkDataPathConflicts(program, data) {
+  for (const path of ruleSetPaths(program)) {
+    if (baseBlocks(data, path)) {
+      const text = path.map((v) => (isNumber(v) ? v.text : String(v))).join('/');
+      throw regoError(CODES.compile, `conflicting rule for data path ${text} found`);
+    }
+  }
+}
+
 // rego({modules, data, input, query, strict}): the canonical JSON text of the result set of `query`.
 export function rego(args = {}) {
   const { modules = [], data, input, query, strict } = args;
@@ -64,6 +121,7 @@ export function rego(args = {}) {
   if (queryBody.length === 0) throw regoError(CODES.compile, 'empty query cannot be compiled');
   const dataVal = data === undefined ? EMPTY_OBJECT : parseJSON(data);
   const inputVal = input === undefined ? undefined : parseJSON(input);
+  checkDataPathConflicts(program, dataVal);
   const ctx = new Context({ program, data: dataVal, input: inputVal, strict: strict === true });
   const env0 = Env.of(ctx);
   let rows = null;
