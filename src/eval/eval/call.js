@@ -108,7 +108,10 @@ function* callSpecial(node, name, env) {
 }
 
 // The results of one builtin invocation: a fn's one value, or each of a relation's. A RegoError of the two
-// builtin codes is set aside on the context and the call is undefined; any other error is rethrown.
+// builtin codes is set aside on the context and the call is undefined; any other error is rethrown. A stub's
+// not-implemented error is a builtin error of the same kind (DESIGN.md "Builtins": a builtin throws, it never
+// decides whether its error is fatal): unless strict it is set aside and the call is undefined; strict, it is
+// rethrown as it stands.
 function* invokeBuiltin(impl, name, values, ctx) {
   const bctx = { name, ctx };
   try {
@@ -119,6 +122,10 @@ function* invokeBuiltin(impl, name, values, ctx) {
       for (const result of impl.relation(values, bctx)) if (result !== undefined) yield result;
     }
   } catch (err) {
+    if (err instanceof RegoError && err.code === CODES.notImplemented) {
+      if (ctx.strict) throw err;
+      return;
+    }
     if (err instanceof RegoError && (err.code === CODES.evalType || err.code === CODES.evalBuiltin)) {
       ctx.builtinErrors.push(err);
       return;

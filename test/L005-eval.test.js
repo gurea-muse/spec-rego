@@ -78,9 +78,11 @@ test('dataAt returns the value at a ground path', () => {
   assert.equal(dataAt(['a', 'nope'], env), undefined);
 });
 
-test('the stub count builtin raises its not-implemented RegoError', () => {
+test('a stub builtin call is undefined unless strict (its error is set aside)', () => {
+  assert.deepEqual(termValues('count(input)', { input: '[1, 2]' }), []);
+  assert.equal(rego({ query: 'count(data.x)', data: '{"x": 1}' }), '[]');
   assert.throws(
-    () => termValues('count(input)', { input: '[1, 2]' }),
+    () => rego({ query: 'count(input)', input: '[1, 2]', strict: true }),
     (err) => err.name === 'RegoError' && err.code === 'spec_rego_not_implemented',
   );
 });
