@@ -3,8 +3,9 @@
 
 import { catalogueEntry } from '../../core/catalogue.js';
 import { CODES, InternalError, RegoError } from '../../core/errors.js';
-import { first, match } from '../../core/eval.js';
+import { evaluate, first, match } from '../../core/eval.js';
 import { builtinOf, ruleOf, specialOf } from '../../core/registry.js';
+import { equal } from '../../core/value.js';
 import { treeNodeAt } from '../../compiler/modules.js';
 
 // The dotted name of a call's fn Ref ('object' + 'get' is 'object.get'), or null when it is not one.
@@ -18,7 +19,81 @@ function dottedName(fn) {
   return parts.join('.');
 }
 
+// A side of an `=` or `:=` is simple when the core already evaluates it end to end: a scalar, a
+// variable, or a ref whose head is a variable and whose segments are simple in turn. A composite
+// side, a call anywhere in a side, or a pattern is a later leaf's (L013-unify, L014-collections).
+function simpleSide(term) {
+  if (term.kind === 'Scalar' || term.kind === 'Var') return true;
+  if (term.kind !== 'Ref' || term.head.kind !== 'Var') return false;
+  return term.path.every(simpleSide);
+}
+
+// Whether every variable of a simple term is bound in `env`. A ref's head named `data` or
+// `input` is ground without a binding: it names a document, as evaluateRef resolves it.
+function groundSide(term, env) {
+  if (term.kind === 'Scalar') return true;
+  if (term.kind === 'Var') return env.lookup(term.name) !== undefined;
+  const head = term.head;
+  const headGround = head.kind === 'Var'
+    ? head.name === 'data' || head.name === 'input' || env.lookup(head.name) !== undefined
+    : groundSide(head, env);
+  return headGround && term.path.every((seg) => groundSide(seg, env));
+}
+
+// The envs of binding `name` to each value of `term` under `env`.
+function* bindFrom(term, name, env) {
+  for (const [value, e] of evaluate(term, env)) yield e.bind(name, value);
+}
+
+// The envs of a ground `=` on two simple sides: each pair of values that are equal.
+function* groundEq(a, b, env) {
+  for (const [va, e1] of evaluate(a, env)) {
+    for (const [vb, e2] of evaluate(b, e1)) if (equal(va, vb)) yield e2;
+  }
+}
+
+// The envs of the simple forms of `eq`, or null when the call is a later leaf's form: one side a
+// lone unbound variable (the other side simple) binds it; two ground simple sides compare. A
+// variable on each side, both unbound, is unification's aliasing, not this leaf's.
+function simpleEq(node, env) {
+  const [a, b] = node.args;
+  if (!simpleSide(a) || !simpleSide(b)) return null;
+  const aFree = a.kind === 'Var' && env.lookup(a.name) === undefined;
+  const bFree = b.kind === 'Var' && env.lookup(b.name) === undefined;
+  if (aFree && bFree) return null;
+  if (aFree) return bindFrom(b, a.name, env);
+  if (bFree) return bindFrom(a, b.name, env);
+  if (!groundSide(a, env) || !groundSide(b, env)) return null;
+  return groundEq(a, b, env);
+}
+
+// The envs of the simple form of `assign`, or null when it is a later leaf's: a lone variable on
+// the left and a simple right side. A variable not yet bound binds to each value of the right
+// side; one already bound is answered only when the right side gives that same value again (a
+// query's rows re-read their literals under the final env, and a rule's body is read back the
+// same way), so a second, different assignment stays the declarations leaf's error, reached
+// through the stub below.
+function simpleAssign(node, env) {
+  const [lhs, rhs] = node.args;
+  if (lhs.kind !== 'Var' || !simpleSide(rhs)) return null;
+  const bound = env.lookup(lhs.name);
+  if (bound === undefined) return bindFrom(rhs, lhs.name, env);
+  return rebindSame(rhs, bound, env);
+}
+
+// The envs under which `rhs` gives the value `bound` again.
+function* rebindSame(rhs, bound, env) {
+  for (const [value, e] of evaluate(rhs, env)) if (equal(value, bound)) yield e;
+}
+
 function* callSpecial(node, name, env) {
+  if (name === 'eq' || name === 'assign') {
+    const envs = name === 'eq' ? simpleEq(node, env) : simpleAssign(node, env);
+    if (envs !== null) {
+      for (const e of envs) yield [true, e];
+      return;
+    }
+  }
   const special = specialOf(name);
   for (const e of special(node, env)) {
     if (name === 'internal.member_2' || name === 'internal.member_3') {

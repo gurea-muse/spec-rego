@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import '../src/index.js';
+import { rego } from '../src/index.js';
 import { compileProgram } from '../src/core/compile.js';
 import { Context, Env } from '../src/core/env.js';
 import { evalBody, evaluate } from '../src/core/eval.js';
@@ -145,4 +145,20 @@ test('resultSet bindings sorted and rows sorted', () => {
     '[{"bindings":{"a":1,"b":2},"expressions":[{"text":"x","value":1}]},' +
     '{"bindings":{"y":2},"expressions":[{"text":"y","value":2}]}]';
   assert.equal(out, expected);
+});
+
+test('rego(): the simple forms of `=` and `:=` in queries and rule bodies', () => {
+  assert.equal(
+    rego({ query: 'x = data.a', data: '{"a": 5}' }),
+    '[{"bindings":{"x":5},"expressions":[{"text":"x = data.a","value":true}]}]',
+  );
+  assert.equal(
+    rego({ query: 'x := data.a; y = x', data: '{"a": 5}' }),
+    '[{"bindings":{"x":5,"y":5},"expressions":[{"text":"x := data.a","value":true},{"text":"y = x","value":true}]}]',
+  );
+  assert.equal(rego({ query: 'data.a = 6', data: '{"a": 5}' }), '[]');
+  assert.equal(
+    rego({ modules: ['package test\np := x if { x := data.a }'], data: '{"a": 7}', query: 'data.test.p' }),
+    '[{"expressions":[{"text":"data.test.p","value":7}]}]',
+  );
 });
