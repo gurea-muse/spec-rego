@@ -5,7 +5,7 @@ import { InternalError, notImplemented } from '../../core/errors.js';
 import { num } from '../../core/number.js';
 import { ruleOf } from '../../core/registry.js';
 import { RegoObject, isNumber, keyOf, objectOf } from '../../core/value.js';
-import { NOT_GROUND, getValue, groundKey, ruleSetLookup, ruleSetValue, walkValue } from './rules.js';
+import { NOT_GROUND, getValue, groundKey, leafBase, ruleSetLookup, ruleSetValue, walkValue } from './rules.js';
 
 export { walkValue };
 
@@ -25,10 +25,8 @@ export function storeGet(base, key) {
 }
 
 export function storeIndex(key) {
-  let text;
-  if (typeof key === 'string') text = key;
-  else if (isNumber(key)) text = key.text;
-  else return null;
+  const text = typeof key === 'string' ? key : isNumber(key) ? key.text : null;
+  if (text === null) return null;
   const m = /^([+-]?)([0-9]+)(?:\.([0-9]*))?$/.exec(text);
   if (m === null) return null;
   if (m[3] !== undefined && !/^0*$/.test(m[3])) return null;
@@ -37,9 +35,7 @@ export function storeIndex(key) {
 }
 
 function childNodeOf(node, key) {
-  if (node === null) return null;
-  const child = node.children.get(isNumber(key) ? key.text : keyOf(key));
-  return child === undefined ? null : child;
+  return node === null ? null : node.children.get(isNumber(key) ? key.text : keyOf(key)) ?? null;
 }
 
 function baseKeys(base) {
@@ -86,6 +82,7 @@ function docValue(node, base) {
   const stack = [[node, base, false]];
   while (stack.length > 0) {
     const [n, b, expanded] = stack.pop();
+    if (leafBase(b)) { done.set(n, b); continue; }
     if (n.children.size === 0) done.set(n, b !== undefined ? b : objectOf());
     if (done.has(n)) continue;
     if (!expanded) {
@@ -146,6 +143,7 @@ function nodeExtent(node, base, ctx, childValue) {
   }
   if (rules !== null && rules.kind === 'function' && node.children.size === 0) return undefined;
   if (node.children.size === 0) return base !== undefined ? base : objectOf();
+  if (leafBase(base)) return base;
   const pairs = [];
   if (base instanceof RegoObject) pairs.push(...base.entries());
   for (const child of node.children.values()) {
@@ -185,8 +183,8 @@ function* walkRuleSet(node, base, segments, pos, env) {
 function* descend(node, base, segments, pos, key, env) {
   const child = childNodeOf(node, key);
   const baseChild = storeGet(base, key);
-  if (child === null && baseChild === undefined) return;
-  yield* walkData(child, baseChild, segments, pos + 1, env);
+  if (leafBase(base) && baseChild === undefined) return;
+  yield* walkData(leafBase(base) ? null : child, baseChild, segments, pos + 1, env);
 }
 
 function* walkUnboundVar(node, base, segments, pos, env) {
@@ -200,7 +198,7 @@ function* walkUnboundVar(node, base, segments, pos, env) {
       candidates.push(key);
     }
   };
-  if (node !== null) {
+  if (node !== null && !leafBase(base)) {
     for (const child of node.children.values()) {
       // A child holding only a function rule set is no document key (OPA keeps functions out).
       if (child.rules !== null && child.rules.kind === 'function' && child.children.size === 0) continue;
@@ -230,8 +228,9 @@ export function* walkData(node, base, segments, pos, env) {
     if (key === NOT_GROUND) break;
     const child = childNodeOf(node, key);
     const baseChild = storeGet(base, key);
-    if (child === null && baseChild === undefined) return;
-    node = child;
+    const leaf = leafBase(base);
+    if (baseChild === undefined && (leaf || child === null)) return;
+    node = leaf ? null : child;
     base = baseChild;
     pos += 1;
   }
@@ -285,8 +284,9 @@ function dataValueAt(node, base, path, idx, ctx) {
     }
     const child = childNodeOf(node, path[idx]);
     const baseChild = storeGet(base, path[idx]);
-    if (child === null && baseChild === undefined) return undefined;
-    node = child;
+    const leaf = leafBase(base);
+    if (baseChild === undefined && (leaf || child === null)) return undefined;
+    node = leaf ? null : child;
     base = baseChild;
     idx += 1;
   }

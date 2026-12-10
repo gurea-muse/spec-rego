@@ -164,3 +164,43 @@ test('rego(): the simple forms of `=` and `:=` in queries and rule bodies', () =
     '[{"expressions":[{"text":"data.test.p","value":7}]}]',
   );
 });
+
+test('rego(): a scalar base value wins over a package below it', () => {
+  assert.equal(
+    rego({ modules: ['package a.b.d'], data: '{"a": false}', query: 'data' }),
+    '[{"expressions":[{"text":"data","value":{"a":false}}]}]',
+  );
+  assert.equal(
+    rego({ modules: ['package a.b.d'], data: '{"a": false}', query: 'data.a' }),
+    '[{"expressions":[{"text":"data.a","value":false}]}]',
+  );
+  assert.equal(rego({ modules: ['package a.b.d'], data: '{"a": false}', query: 'data.a.b' }), '[]');
+  assert.equal(
+    rego({ modules: ['package a.b.d'], data: '{"a": [1, 2]}', query: 'data' }),
+    '[{"expressions":[{"text":"data","value":{"a":[1,2]}}]}]',
+  );
+  assert.equal(rego({ modules: ['package a.b.d'], data: '{"a": false}', query: 'data.a[x]' }), '[]');
+  assert.equal(
+    rego({ modules: ['package a.b.d'], data: '{"a": {"z": 1}}', query: 'data' }),
+    '[{"expressions":[{"text":"data","value":{"a":{"b":{"d":{}},"z":1}}}]}]',
+  );
+});
+
+test('rego(): a body evaluates in bound-before-use order', () => {
+  assert.equal(
+    rego({ query: 'x; data[x]', data: '{"a": 1}' }),
+    '[{"bindings":{"x":"a"},"expressions":[{"text":"data[x]","value":1},{"text":"x","value":"a"}]}]',
+  );
+  assert.equal(
+    rego({ query: 'y := x; x = data.a', data: '{"a": 1}' }),
+    '[{"bindings":{"x":1,"y":1},"expressions":[{"text":"x = data.a","value":true},{"text":"y := x","value":true}]}]',
+  );
+  assert.equal(
+    rego({ modules: ['package test\np if { y := x; x = data.a }'], data: '{"a": 1}', query: 'data.test.p' }),
+    '[{"expressions":[{"text":"data.test.p","value":true}]}]',
+  );
+  assert.equal(
+    rego({ query: 'x := y; z := data; y = 42', data: '{"k": 1}' }),
+    '[{"bindings":{"x":42,"y":42,"z":{"k":1}},"expressions":[{"text":"z := data","value":true},{"text":"y = 42","value":true},{"text":"x := y","value":true}]}]',
+  );
+});

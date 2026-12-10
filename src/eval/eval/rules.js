@@ -12,7 +12,7 @@
 import { formatPath } from '../../compiler/modules/tree.js';
 import { Env } from '../../core/env.js';
 import { CODES, notImplemented, regoError } from '../../core/errors.js';
-import { evalBody, evaluate } from '../../core/eval.js';
+import { evalBody, evaluate, reorderBody } from '../../core/eval.js';
 import { isInteger, num, toBigInt } from '../../core/number.js';
 import { textOf } from '../../core/text.js';
 import { RegoObject, RegoSet, equal, isNumber, keyOf, objectOf, setOf } from '../../core/value.js';
@@ -83,6 +83,10 @@ export function* walkValue(value, segments, pos, env) {
 const UNDEFINED = Symbol('rule-undefined');
 const TRUE_TERM = Object.freeze({ kind: 'Scalar', value: true });
 
+// A base value that is not an object is a leaf: the tree below it is shadowed (OPA's store
+// reads the base value, and a package below a scalar base contributes nothing).
+export function leafBase(base) { return base !== undefined && !(base instanceof RegoObject); }
+
 function enterRule(ruleSet, ctx) {
   const stack = (ctx.ruleStack ??= []);
   if (stack.includes(ruleSet)) {
@@ -96,10 +100,16 @@ function leaveRule(ctx) {
   ctx.ruleStack.pop();
 }
 
+/** The envs of a rule body, evaluated in the reordered (bound-before-use) order. */
+function* bodyEnvs(rule, ctx) {
+  const env0 = Env.of(ctx);
+  yield* evalBody(reorderBody(rule.body, env0), env0);
+}
+
 // The [value, link] pairs one link of a complete rule yields, in the order it yields them: the head
 // value of each body env — the value term's every value, or `true` for a head that names no value.
 function* linkValues(rule, ctx) {
-  for (const env of evalBody(rule.body, Env.of(ctx))) {
+  for (const env of bodyEnvs(rule, ctx)) {
     if (rule.value === null) {
       yield [true, rule];
     } else {
@@ -181,7 +191,7 @@ function evalComplete(ruleSet, ctx) {
 function evalSet(ruleSet, ctx) {
   const elements = [];
   for (const rule of ruleSet.rules) {
-    for (const env of evalBody(rule.body, Env.of(ctx))) {
+    for (const env of bodyEnvs(rule, ctx)) {
       for (const [el] of evaluate(rule.key, env)) elements.push(el);
     }
   }
@@ -209,7 +219,7 @@ function* headPairs(rule, env) {
 function evalObject(ruleSet, ctx) {
   const pairs = new Map();
   for (const rule of ruleSet.rules) {
-    for (const env of evalBody(rule.body, Env.of(ctx))) {
+    for (const env of bodyEnvs(rule, ctx)) {
       for (const [key, value] of headPairs(rule, env)) {
         const seen = pairs.get(keyOf(key));
         if (seen !== undefined && !equal(seen[1], value)) {
@@ -253,7 +263,7 @@ export function ruleSetLookup(ruleSet, key, ctx) {
   try {
     let found;
     for (const rule of ruleSet.rules) {
-      for (const env of evalBody(rule.body, Env.of(ctx))) {
+      for (const env of bodyEnvs(rule, ctx)) {
         for (const [k, value] of headPairs(rule, env)) {
           if (!equal(k, key)) continue;
           if (found !== undefined && !equal(found, value)) {

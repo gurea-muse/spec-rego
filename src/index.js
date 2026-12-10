@@ -6,7 +6,7 @@ import './modules.js';
 import { compileProgram } from './core/compile.js';
 import { CODES, regoError } from './core/errors.js';
 import { Context, Env } from './core/env.js';
-import { evalBody, evaluate, first } from './core/eval.js';
+import { evalBody, evaluate, first, reorderBody } from './core/eval.js';
 import { parseJSON } from './core/json.js';
 import { EMPTY_OBJECT, RegoObject, isNumber, keyOf } from './core/value.js';
 import { checkQueryRefs } from './compiler/modules/refcheck.js';
@@ -126,9 +126,10 @@ export function rego(args = {}) {
   checkDataPathConflicts(program, dataVal);
   const ctx = new Context({ program, data: dataVal, input: inputVal, strict: strict === true });
   const env0 = Env.of(ctx);
+  const body = reorderBody(queryBody, env0);
   let rows = null;
-  if (isCaptureCandidate(queryBody)) rows = captureRows(queryBody[0], env0);
-  if (rows === null) rows = normalRows(queryBody, env0);
+  if (isCaptureCandidate(body)) rows = captureRows(body[0], env0);
+  if (rows === null) rows = normalRows(body, env0);
   if (ctx.strict && ctx.builtinErrors.length > 0) throw ctx.builtinErrors[0];
   return resultSet(rows);
 }
