@@ -166,13 +166,12 @@ function checkBuiltinCall(node, target, stmt) {
 }
 
 function checkFunctionTarget(node, target, stmt, ctx) {
-  if (ctx.query) return;
   const found = treeNodeAt(ctx.tree, target.path);
   if (found === undefined || found.rules === null) return;
   const arity = ruleSetArity(found.rules);
   const n = node.args.length;
   if (stmt ? n !== arity && n !== arity + 1 : n !== arity) {
-    throw functionArity(target.path, arity, n);
+    throw ctx.query ? arityMismatch(formatPath(target.path)) : functionArity(target.path, arity, n);
   }
 }
 
@@ -182,10 +181,9 @@ function checkUnresolvedCall(node, stmt, ctx) {
   const n = node.args.length;
   const found = ruleSetAt(ctx.tree, fn);
   if (found !== null && found.rules.kind === 'function') {
-    if (ctx.query) return;
     const arity = ruleSetArity(found.rules);
     if (stmt ? n !== arity && n !== arity + 1 : n !== arity) {
-      throw functionArity(found.values, arity, n);
+      throw ctx.query ? arityMismatch(formatPath(found.values)) : functionArity(found.values, arity, n);
     }
     return;
   }
@@ -287,14 +285,14 @@ export function checkCallsTypes(program, shadow) {
   if (typed !== null) throw shadow !== null && keyLess(shadow.key, typed.key) ? shadow.error : typed.error;
   if (shadow !== null) throw shadow.error;
 }
-
 /** The query's own calls, literal by literal (see checkCallPass1); then its argument kinds. */
-export function checkQueryCalls(program) {
+export function checkQueryCalls(program, between = () => {}) {
   const queryShadow = new Set();
   const queryCtx = { tree: program.tree, query: true, shadow: queryShadow };
   for (const lit of program.query) {
     visitPass1(lit, queryCtx);
     declaredNames(lit, queryShadow);
   }
+  between();
   checkTypesInQuery(program.query, program.tree);
 }

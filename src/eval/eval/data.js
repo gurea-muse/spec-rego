@@ -8,7 +8,6 @@ import { RegoObject, isNumber, keyOf, objectOf } from '../../core/value.js';
 import { NOT_GROUND, getValue, groundKey, leafBase, ruleSetLookup, ruleSetValue, walkValue } from './rules.js';
 
 export { walkValue };
-
 /** The value at `key` in the base document `base`, as OPA's store reads a path, or undefined. */
 export function storeGet(base, key) {
   if (base === undefined) return undefined;
@@ -183,8 +182,8 @@ function* walkRuleSet(node, base, segments, pos, env) {
 function* descend(node, base, segments, pos, key, env) {
   const child = childNodeOf(node, key);
   const baseChild = storeGet(base, key);
-  if (leafBase(base) && baseChild === undefined) return;
-  yield* walkData(leafBase(base) ? null : child, baseChild, segments, pos + 1, env);
+  if (baseChild === undefined && child === null) return;
+  yield* walkData(child, baseChild, segments, pos + 1, env);
 }
 
 function* walkUnboundVar(node, base, segments, pos, env) {
@@ -198,7 +197,7 @@ function* walkUnboundVar(node, base, segments, pos, env) {
       candidates.push(key);
     }
   };
-  if (node !== null && !leafBase(base)) {
+  if (node !== null) {
     for (const child of node.children.values()) {
       // A child holding only a function rule set is no document key (OPA keeps functions out).
       if (child.rules !== null && child.rules.kind === 'function' && child.children.size === 0) continue;
@@ -221,16 +220,18 @@ export function* walkData(node, base, segments, pos, env) {
     if (pos >= segments.length) {
       if (node === null) {
         if (base !== undefined) yield [base, env];
-      } else yield [extentOf(node, base, env.ctx), env];
+      } else {
+        const extent = extentOf(node, base, env.ctx);
+        if (extent !== undefined) yield [extent, env];
+      }
       return;
     }
     const key = groundKey(segments[pos], env);
     if (key === NOT_GROUND) break;
     const child = childNodeOf(node, key);
     const baseChild = storeGet(base, key);
-    const leaf = leafBase(base);
-    if (baseChild === undefined && (leaf || child === null)) return;
-    node = leaf ? null : child;
+    if (baseChild === undefined && child === null) return;
+    node = child;
     base = baseChild;
     pos += 1;
   }
@@ -284,9 +285,8 @@ function dataValueAt(node, base, path, idx, ctx) {
     }
     const child = childNodeOf(node, path[idx]);
     const baseChild = storeGet(base, path[idx]);
-    const leaf = leafBase(base);
-    if (baseChild === undefined && (leaf || child === null)) return undefined;
-    node = leaf ? null : child;
+    if (baseChild === undefined && child === null) return undefined;
+    node = child;
     base = baseChild;
     idx += 1;
   }

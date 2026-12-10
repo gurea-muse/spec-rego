@@ -68,7 +68,7 @@ export function first(term, env) {
 // does. A body already in safe order is unchanged, and a variable nothing binds stays unbound.
 
 /** The variable names of `term`, collected into `into` (`data`/`input` heads name documents, not variables). */
-function termVars(term, into) {
+export function termVars(term, into = new Set()) {
   if (term === null || typeof term !== 'object') return into;
   if (term.kind === 'Var') { into.add(term.name); return into; }
   if (term.kind === 'Scalar') return into;

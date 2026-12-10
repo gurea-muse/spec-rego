@@ -83,8 +83,8 @@ export function* walkValue(value, segments, pos, env) {
 const UNDEFINED = Symbol('rule-undefined');
 const TRUE_TERM = Object.freeze({ kind: 'Scalar', value: true });
 
-// A base value that is not an object is a leaf: the tree below it is shadowed (OPA's store
-// reads the base value, and a package below a scalar base contributes nothing).
+// A base value that is not an object is a leaf: it wins the extent read at its own node, while
+// a walk or an enumeration below it still reaches the tree's children (as OPA reads them).
 export function leafBase(base) { return base !== undefined && !(base instanceof RegoObject); }
 
 function enterRule(ruleSet, ctx) {
@@ -126,7 +126,13 @@ function* chainValues(rule, ctx) {
     produced = true;
     yield pair;
   }
-  if (!produced && rule.else !== null) yield* chainValues(rule.else, ctx);
+  if (!produced && rule.else !== null) {
+    for (const pair of chainValues(rule.else, ctx)) {
+      // An else link that answers is L017's; one that leaves the rule undefined is not refused.
+      void pair;
+      throw notImplemented('L017-else');
+    }
+  }
 }
 
 // The distinct values of one definition (a rule and its else chain), each with the link that gave it.
@@ -163,10 +169,14 @@ function checkGroundHead(ruleSet) {
   }
 }
 
-function checkHeadForms(ruleSet) {
+// The refusal of a later leaf's head form, applied only to a value that is actually there: a
+// rule that is undefined (or an empty partial rule) propagates as OPA's does, so an undefined
+// sibling never kills an extent, an enumeration or a walk past it.
+function checkHeadForms(ruleSet, value) {
+  if (value === undefined) return;
+  if ((value instanceof RegoSet && value.size === 0) || (value instanceof RegoObject && value.size === 0)) return;
   checkGroundHead(ruleSet);
   for (const rule of ruleSet.rules) {
-    if (rule.else !== null) throw notImplemented('L017-else');
     if (ruleSet.kind === 'complete' && rule.assign !== true && rule.value !== null) {
       throw notImplemented('L007-complete');
     }
@@ -181,7 +191,9 @@ function evalComplete(ruleSet, ctx) {
   }
   // A default that answers because no definition yielded a value is L008's rule, not this leaf's.
   if (distinct.length === 0) {
-    if (ruleSet.default !== null) throw notImplemented('L008-default');
+    if (ruleSet.default !== null && definitionValues(ruleSet.default, ctx).length > 0) {
+      throw notImplemented('L008-default');
+    }
     return undefined;
   }
   if (distinct.length > 1) throw conflictError(ruleSet, perDef);
@@ -234,7 +246,6 @@ function evalObject(ruleSet, ctx) {
 
 /** The whole value of a complete, set or object rule set under `ctx`, or undefined. */
 export function ruleSetValue(ruleSet, ctx) {
-  checkHeadForms(ruleSet);
   const cached = ctx.cache.get(ruleSet);
   if (cached !== undefined) return cached === UNDEFINED ? undefined : cached;
   enterRule(ruleSet, ctx);
@@ -244,6 +255,7 @@ export function ruleSetValue(ruleSet, ctx) {
       : ruleSet.kind === 'set'
         ? evalSet(ruleSet, ctx)
         : evalObject(ruleSet, ctx);
+    checkHeadForms(ruleSet, value);
     ctx.cache.set(ruleSet, value === undefined ? UNDEFINED : value);
     return value;
   } finally {
@@ -258,7 +270,6 @@ export function ruleSetValue(ruleSet, ctx) {
  * conflict on another key raises nothing, as OPA's lookup reads one key alone.
  */
 export function ruleSetLookup(ruleSet, key, ctx) {
-  checkGroundHead(ruleSet);
   enterRule(ruleSet, ctx);
   try {
     let found;
@@ -273,6 +284,7 @@ export function ruleSetLookup(ruleSet, key, ctx) {
         }
       }
     }
+    if (found !== undefined) checkGroundHead(ruleSet);
     return found;
   } finally {
     leaveRule(ctx);

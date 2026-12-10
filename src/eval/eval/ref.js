@@ -8,6 +8,11 @@ import { walkData, walkValue } from './data.js';
 export function* evaluateRef(node, env) {
   const head = node.head;
   if (head.kind === 'Var') {
+    const declared = env.lookup(head.name);
+    if (declared !== undefined) {
+      yield* walkValue(declared, node.path, 0, env);
+      return;
+    }
     if (head.name === 'data') {
       const tree = env.ctx.program ? env.ctx.program.tree : null;
       yield* walkData(tree ?? null, env.ctx.data, node.path, 0, env);
@@ -17,8 +22,6 @@ export function* evaluateRef(node, env) {
       if (env.ctx.input !== undefined) yield* walkValue(env.ctx.input, node.path, 0, env);
       return;
     }
-    const bound = env.lookup(head.name);
-    if (bound !== undefined) yield* walkValue(bound, node.path, 0, env);
     return;
   }
   for (const [value, e] of evaluate(head, env)) yield* walkValue(value, node.path, 0, e);

@@ -5,7 +5,8 @@ import { catalogueEntry } from '../../core/catalogue.js';
 import { CODES, InternalError, RegoError } from '../../core/errors.js';
 import { evaluate, first, match } from '../../core/eval.js';
 import { builtinOf, ruleOf, specialOf } from '../../core/registry.js';
-import { equal } from '../../core/value.js';
+import { operandTypeError } from '../../core/operands.js';
+import { equal, typeName } from '../../core/value.js';
 import { treeNodeAt } from '../../compiler/modules.js';
 
 // The dotted name of a call's fn Ref ('object' + 'get' is 'object.get'), or null when it is not one.
@@ -23,26 +24,18 @@ function dottedName(fn) {
 // variable, or a ref whose head is a variable and whose segments are simple in turn. A composite
 // side, a call anywhere in a side, or a pattern is a later leaf's (L013-unify, L014-collections).
 function simpleSide(term) {
-  if (term.kind === 'Scalar' || term.kind === 'Var') return true;
+  if (term.kind === 'Scalar' || term.kind === 'Var' || term.kind === 'Call') return true;
   if (term.kind !== 'Ref' || term.head.kind !== 'Var') return false;
   return term.path.every(simpleSide);
 }
 
-// Whether every variable of a simple term is bound in `env`. A ref's head named `data` or
-// `input` is ground without a binding: it names a document, as evaluateRef resolves it.
-function groundSide(term, env) {
-  if (term.kind === 'Scalar') return true;
-  if (term.kind === 'Var') return env.lookup(term.name) !== undefined;
-  const head = term.head;
-  const headGround = head.kind === 'Var'
-    ? head.name === 'data' || head.name === 'input' || env.lookup(head.name) !== undefined
-    : groundSide(head, env);
-  return headGround && term.path.every((seg) => groundSide(seg, env));
-}
-
 // The envs of binding `name` to each value of `term` under `env`.
 function* bindFrom(term, name, env) {
-  for (const [value, e] of evaluate(term, env)) yield e.bind(name, value);
+  for (const [value, e] of evaluate(term, env)) {
+    const bound = e.lookup(name);
+    if (bound === undefined) yield e.bind(name, value);
+    else if (equal(bound, value)) yield e;
+  }
 }
 
 // The envs of a ground `=` on two simple sides: each pair of values that are equal.
@@ -63,7 +56,6 @@ function simpleEq(node, env) {
   if (aFree && bFree) return null;
   if (aFree) return bindFrom(b, a.name, env);
   if (bFree) return bindFrom(a, b.name, env);
-  if (!groundSide(a, env) || !groundSide(b, env)) return null;
   return groundEq(a, b, env);
 }
 
@@ -112,9 +104,30 @@ function* callSpecial(node, name, env) {
 // not-implemented error is a builtin error of the same kind (DESIGN.md "Builtins": a builtin throws, it never
 // decides whether its error is fatal): unless strict it is set aside and the call is undefined; strict, it is
 // rethrown as it stands.
+// Builtins whose operand errors OPA words differently from the catalogue declaration (integer
+// operands, {set, array} order, validators that answer false): their own leaves word those.
+const UNWORDED = new Set(('bits.and bits.lsh bits.negate bits.or bits.rsh bits.xor concat graph.reachable '
+  + 'graph.reachable_paths json.filter json.remove max min net.cidr_merge net.cidr_contains_matches '
+  + 'numbers.range numbers.range_step object.subset product sort strings.any_prefix_match '
+  + 'strings.any_suffix_match sum time.add_date time.clock time.date time.diff time.format time.weekday '
+  + 'to_number base64.is_valid json.is_valid net.cidr_is_valid regex.is_valid uri.is_valid').split(' '));
+// The operand type error the catalogue declaration proves, before any implementation runs: the
+// first argument whose kind the declaration excludes. Success values stay the builtin leaves'.
+function checkOperands(name, values) {
+  if (UNWORDED.has(name)) return;
+  const decl = catalogueEntry(name)?.decl;
+  if (decl === undefined) return;
+  values.forEach((value, i) => {
+    const t = decl.args[i];
+    if (t === undefined || (t.kind === 'any' && t.of.length === 0)) return;
+    const allowed = t.kind === 'any' ? t.of.map((x) => x.kind).sort() : [t.kind];
+    if (!allowed.includes(typeName(value))) throw operandTypeError(name, i + 1, value, ...allowed);
+  });
+}
 function* invokeBuiltin(impl, name, values, ctx) {
   const bctx = { name, ctx };
   try {
+    checkOperands(name, values);
     if (impl.fn !== undefined) {
       const result = impl.fn(values, bctx);
       if (result !== undefined) yield result;
@@ -139,7 +152,7 @@ function* yieldResult(result, outputTerm, env) {
     yield [result, env];
     return;
   }
-  for (const e of match(outputTerm, result, env)) yield [result, e];
+  for (const e of match(outputTerm, result, env)) yield [true, e];
 }
 
 function* callBuiltin(node, name, env, evalArgs) {
@@ -150,6 +163,7 @@ function* callBuiltin(node, name, env, evalArgs) {
   const inTerms = hasOutput ? node.args.slice(0, -1) : node.args;
   const outputTerm = hasOutput ? node.args[node.args.length - 1] : null;
   for (const [values, e] of evalArgs(inTerms, env)) {
+    if (outputTerm !== null && outputTerm.kind !== 'Var' && first(outputTerm, e) === undefined) continue;
     for (const result of invokeBuiltin(impl, name, values, e.ctx)) yield* yieldResult(result, outputTerm, e);
   }
 }

@@ -51,10 +51,11 @@ test('a bad query is a rego_parse_error', () => {
   );
 });
 
-test('count over a number is a stub builtin error under strict', () => {
+test('count over a number is the operand type error under strict', () => {
   assert.throws(
     () => rego({ input: '{"x":1}', query: 'count(input.x)', strict: true }),
-    (err) => err.name === 'RegoError' && err.code === 'spec_rego_not_implemented',
+    (err) => err.code === 'eval_type_error'
+      && err.message === 'count: operand 1 must be one of {array, object, set, string} but got number',
   );
 });
 

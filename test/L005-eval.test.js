@@ -165,7 +165,7 @@ test('rego(): the simple forms of `=` and `:=` in queries and rule bodies', () =
   );
 });
 
-test('rego(): a scalar base value wins over a package below it', () => {
+test('rego(): a leaf base wins its extent, and the tree below it still walks', () => {
   assert.equal(
     rego({ modules: ['package a.b.d'], data: '{"a": false}', query: 'data' }),
     '[{"expressions":[{"text":"data","value":{"a":false}}]}]',
@@ -174,12 +174,22 @@ test('rego(): a scalar base value wins over a package below it', () => {
     rego({ modules: ['package a.b.d'], data: '{"a": false}', query: 'data.a' }),
     '[{"expressions":[{"text":"data.a","value":false}]}]',
   );
-  assert.equal(rego({ modules: ['package a.b.d'], data: '{"a": false}', query: 'data.a.b' }), '[]');
+  assert.equal(
+    rego({ modules: ['package a.b.d'], data: '{"a": false}', query: 'data.a.b' }),
+    '[{"expressions":[{"text":"data.a.b","value":{"d":{}}}]}]',
+  );
   assert.equal(
     rego({ modules: ['package a.b.d'], data: '{"a": [1, 2]}', query: 'data' }),
     '[{"expressions":[{"text":"data","value":{"a":[1,2]}}]}]',
   );
-  assert.equal(rego({ modules: ['package a.b.d'], data: '{"a": false}', query: 'data.a[x]' }), '[]');
+  assert.equal(
+    rego({ modules: ['package a.b.d'], data: '{"a": false}', query: 'data.a[x]' }),
+    '[{"bindings":{"x":"b"},"expressions":[{"text":"data.a[x]","value":{"d":{}}}]}]',
+  );
+  assert.equal(
+    rego({ modules: ['package a.b'], data: '{"a": [10, 20]}', query: 'data.a[x]' }).includes('"x":"b"'),
+    true,
+  );
   assert.equal(
     rego({ modules: ['package a.b.d'], data: '{"a": {"z": 1}}', query: 'data' }),
     '[{"expressions":[{"text":"data","value":{"a":{"b":{"d":{}},"z":1}}}]}]',

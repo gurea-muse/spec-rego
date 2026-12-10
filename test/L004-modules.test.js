@@ -24,7 +24,7 @@ test('package node exists even with no rules', () => {
 });
 
 test('object rule set is placed at package + ground prefix', () => {
-  const program = compile(['package a.b\np.q[x] := 1']);
+  const program = compile(['package a.b\np.q[x] := 1 if { x := "k" }']);
   const node = treeNodeAt(program.tree, ['a', 'b', 'p', 'q']);
   assert.ok(node !== undefined);
   assert.equal(node.rules.kind, 'object');

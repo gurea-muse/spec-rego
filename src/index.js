@@ -6,9 +6,10 @@ import './modules.js';
 import { compileProgram } from './core/compile.js';
 import { CODES, regoError } from './core/errors.js';
 import { Context, Env } from './core/env.js';
-import { evalBody, evaluate, first, reorderBody } from './core/eval.js';
+import { evalLiteral, evaluate, reorderBody } from './core/eval.js';
 import { parseJSON } from './core/json.js';
-import { EMPTY_OBJECT, RegoObject, isNumber, keyOf } from './core/value.js';
+import { EMPTY_OBJECT, RegoObject, holds, isNumber, keyOf } from './core/value.js';
+import { checkModuleDeclarations } from './compiler/modules.js';
 import { checkQueryRefs } from './compiler/modules/refcheck.js';
 import { storeGet, storeIndex } from './eval/eval/data.js';
 import { parseModule, parseQuery } from './parser/parser.js';
@@ -43,18 +44,25 @@ function captureRows(lit, env0) {
   return rows;
 }
 
-function normalRows(body, env0) {
-  const rows = [];
-  for (const env of evalBody(body, env0)) {
-    const expressions = [];
-    for (const lit of body) {
-      if (lit.kind !== 'Expr') continue;
-      const pair = first(lit.term, env);
-      if (pair !== undefined) expressions.push({ text: lit.text, value: pair[0] });
-    }
-    rows.push({ expressions, bindings: bindingsOf(env) });
+// The rows of a body, each expression's value recorded as it is evaluated (never re-read under
+// the final env, where a term may answer differently or not at all).
+function* recordedRows(body, env, at, expressions) {
+  if (at === body.length) {
+    yield { expressions, bindings: bindingsOf(env) };
+    return;
   }
-  return rows;
+  const lit = body[at];
+  if (lit.kind === 'Expr' && !lit.negated && lit.with.length === 0) {
+    for (const [value, e] of evaluate(lit.term, env)) {
+      if (holds(value)) yield* recordedRows(body, e, at + 1, [...expressions, { text: lit.text, value }]);
+    }
+    return;
+  }
+  for (const e of evalLiteral(lit, env)) yield* recordedRows(body, e, at + 1, expressions);
+}
+
+function normalRows(body, env0) {
+  return [...recordedRows(body, env0, 0, [])];
 }
 
 // The paths of the program's rule sets (a rule's place: its package's path, its head's name, the head
@@ -118,18 +126,24 @@ export function rego(args = {}) {
   const { modules = [], data, input, query, strict } = args;
   const parsedModules = modules.map((text, index) => parseModule(text, index));
   const queryBody = parseQuery(query === undefined ? '' : query);
-  const program = compileProgram(parsedModules, queryBody);
-  checkQueryRefs(program);
   if (queryBody.length === 0) throw regoError(CODES.compile, 'empty query cannot be compiled');
   const dataVal = data === undefined ? EMPTY_OBJECT : parseJSON(data);
   const inputVal = input === undefined ? undefined : parseJSON(input);
-  checkDataPathConflicts(program, dataVal);
+  checkModuleDeclarations(parsedModules);
+  checkDataPathConflicts({ modules: parsedModules }, dataVal);
+  const program = compileProgram(parsedModules, queryBody);
+  checkQueryRefs(program);
   const ctx = new Context({ program, data: dataVal, input: inputVal, strict: strict === true });
   const env0 = Env.of(ctx);
   const body = reorderBody(queryBody, env0);
   let rows = null;
-  if (isCaptureCandidate(body)) rows = captureRows(body[0], env0);
-  if (rows === null) rows = normalRows(body, env0);
+  try {
+    if (isCaptureCandidate(body)) rows = captureRows(body[0], env0);
+    if (rows === null) rows = normalRows(body, env0);
+  } catch (err) {
+    if (ctx.strict && ctx.builtinErrors.length > 0) throw ctx.builtinErrors[0];
+    throw err;
+  }
   if (ctx.strict && ctx.builtinErrors.length > 0) throw ctx.builtinErrors[0];
   return resultSet(rows);
 }

@@ -2,6 +2,7 @@
 // written: a number segment by its text, any other segment by keyOf, so the first spelling of a value stands.
 
 import { CODES, regoError } from '../../core/errors.js';
+import { KEYWORDS } from '../../core/syntax.js';
 import { equal, isNumber, keyOf } from '../../core/value.js';
 
 /** The Map key of a segment value, as written: a number by its text, anything else by keyOf. */
@@ -60,10 +61,11 @@ function placementPath(mod, rule) {
 function placeRule(root, mod, rule) {
   const node = ensureNode(root, placementPath(mod, rule));
   if (node.rules === null) {
-    node.rules = { path: node.path, kind: rule.kind, rules: [], default: null };
+    node.rules = { path: node.path, kind: rule.kind, rules: [], default: null, defaults: [] };
   }
   if (rule.default) {
     if (node.rules.default === null) node.rules.default = rule;
+    node.rules.defaults.push(rule);
   } else {
     node.rules.rules.push(rule);
   }
@@ -74,7 +76,7 @@ const IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/;
 // The written form of one path segment value, as OPA's messages name a ref: a name-like string is a
 // `.name` step, anything else a bracketed step (a number by its text).
 function segmentText(value) {
-  if (typeof value === 'string') return IDENT.test(value) ? `.${value}` : `[${JSON.stringify(value)}]`;
+  if (typeof value === 'string') return IDENT.test(value) && !KEYWORDS.includes(value) ? `.${value}` : `[${JSON.stringify(value)}]`;
   if (isNumber(value)) return `[${value.text}]`;
   return `[${JSON.stringify(value)}]`;
 }
@@ -90,7 +92,7 @@ export function formatRef(ref) {
   let out = ref.head.name;
   for (const seg of ref.path) {
     if (seg.kind === 'Scalar') out += segmentText(seg.value);
-    else if (seg.kind === 'Var') out += `[${seg.name}]`;
+    else if (seg.kind === 'Var') out += `[${seg.name.startsWith('_$') ? '_' : seg.name}]`;
     else out += `[${seg.text}]`;
   }
   return out;
