@@ -155,8 +155,8 @@ function nodeExtent(node, base, ctx, childValue) {
 // Whether the rule set at `node` answers the walk (an object lookup miss returns false).
 function* walkRuleSet(node, base, segments, pos, env) {
   const ruleSet = node.rules;
-  // The reads the later leaves own, refused at the walk: a set rule's value (L009), an object
-  // rule's whole value (L010), a walk through a complete rule's value (L019's virtual document).
+  // The reads the later leaves own, refused at the walk: a set rule's value (L009) and an
+  // object rule's whole value (L010). A ref into a complete rule walks its value (DESIGN.md).
   if (ruleSet.kind === 'set' && pos >= segments.length) throw notImplemented('L009-partial-set');
   if (ruleSet.kind === 'object' && pos >= segments.length) throw notImplemented('L010-partial-object');
   if (pos < segments.length) {
@@ -169,10 +169,10 @@ function* walkRuleSet(node, base, segments, pos, env) {
   }
   const value = ruleSet.kind === 'object' ? extentOf(node, base, env.ctx) : ruleValueOf(ruleSet, env.ctx);
   if (value === undefined) return true;
-  // A walk into a defined complete or set value is the later leaves' read; a miss is undefined.
-  if (pos < segments.length && ruleSet.kind !== 'object') {
+  // A walk into a defined set value is L009's read; a miss is undefined, a complete value walks.
+  if (pos < segments.length && ruleSet.kind === 'set') {
     const it = walkValue(value, segments, pos, env)[Symbol.iterator]();
-    if (!it.next().done) throw notImplemented(ruleSet.kind === 'set' ? 'L009-partial-set' : 'L019-virtual-docs');
+    if (!it.next().done) throw notImplemented('L009-partial-set');
     return true;
   }
   yield* walkValue(value, segments, pos, env);
@@ -267,8 +267,8 @@ function valueAtRuleNode(node, base, path, idx, ctx) {
   const value = ruleSet.kind === 'object' ? extentOf(node, base, ctx) : ruleValueOf(ruleSet, ctx);
   if (value === undefined) return undefined;
   const found = valueAtPath(value, path, idx);
-  if (idx < path.length && found !== undefined && ruleSet.kind !== 'object') {
-    throw notImplemented(ruleSet.kind === 'set' ? 'L009-partial-set' : 'L019-virtual-docs');
+  if (idx < path.length && found !== undefined && ruleSet.kind === 'set') {
+    throw notImplemented('L009-partial-set');
   }
   return found;
 }

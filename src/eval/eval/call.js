@@ -5,8 +5,9 @@ import { catalogueEntry } from '../../core/catalogue.js';
 import { CODES, InternalError, RegoError } from '../../core/errors.js';
 import { evaluate, first, match } from '../../core/eval.js';
 import { builtinOf, ruleOf, specialOf } from '../../core/registry.js';
-import { operandTypeError } from '../../core/operands.js';
-import { equal, typeName } from '../../core/value.js';
+import { decimalOf, isInteger, num } from '../../core/number.js';
+import { builtinError, operandTypeError } from '../../core/operands.js';
+import { RegoObject, RegoSet, compare, equal, isNumber, typeName } from '../../core/value.js';
 import { treeNodeAt } from '../../compiler/modules.js';
 
 // The dotted name of a call's fn Ref ('object' + 'get' is 'object.get'), or null when it is not one.
@@ -67,7 +68,8 @@ function simpleEq(node, env) {
 // through the stub below.
 function simpleAssign(node, env) {
   const [lhs, rhs] = node.args;
-  if (lhs.kind !== 'Var' || !simpleSide(rhs)) return null;
+  // Declaring a document name (`input := …`, `data := …`) is L012-assign's shadowing, not the core's.
+  if (lhs.kind !== 'Var' || lhs.name === 'input' || lhs.name === 'data' || !simpleSide(rhs)) return null;
   const bound = env.lookup(lhs.name);
   if (bound === undefined) return bindFrom(rhs, lhs.name, env);
   return rebindSame(rhs, bound, env);
@@ -115,6 +117,8 @@ const UNWORDED = new Set(('bits.and bits.lsh bits.negate bits.or bits.rsh bits.x
 // first argument whose kind the declaration excludes. Success values stay the builtin leaves'.
 function checkOperands(name, values) {
   if (UNWORDED.has(name)) return;
+  // A number minus a non-number: OPA words the second operand against number alone.
+  if (name === 'minus' && isNumber(values[0]) && !isNumber(values[1])) throw operandTypeError(name, 2, values[1], 'number');
   const decl = catalogueEntry(name)?.decl;
   if (decl === undefined) return;
   values.forEach((value, i) => {
@@ -124,11 +128,87 @@ function checkOperands(name, values) {
     if (!allowed.includes(typeName(value))) throw operandTypeError(name, i + 1, value, ...allowed);
   });
 }
+
+// The calls the evaluation core itself is exercised through (DESIGN.md "Errors", "Evaluation"):
+// count with its output argument, equality and the ordering of two scalars of one kind, and
+// exact number arithmetic. The total order across kinds, set difference and every other
+// builtin stay their own leaves', reached through their stubs exactly as before.
+function decOf(n) {
+  const d = decimalOf(n);
+  return d.sign === 0 ? [0n, 0] : [BigInt(d.sign) * BigInt(d.digits), Number(d.exp) - d.digits.length];
+}
+function numText(coef, e) {
+  if (coef === 0n) return num('0');
+  while (coef % 10n === 0n) { coef /= 10n; e += 1; }
+  const sign = coef < 0n ? '-' : '';
+  const digits = String(coef < 0n ? -coef : coef);
+  if (e >= 0) return num(sign + digits + '0'.repeat(e));
+  const at = digits.length + e;
+  return num(at > 0 ? `${sign}${digits.slice(0, at)}.${digits.slice(at)}` : `${sign}0.${'0'.repeat(-at)}${digits}`);
+}
+function addNums(a, b, sign) {
+  const [ca, ea] = decOf(a); const [cb, eb] = decOf(b);
+  const e = Math.min(ea, eb);
+  return numText(ca * 10n ** BigInt(ea - e) + sign * cb * 10n ** BigInt(eb - e), e);
+}
+function gcd(a, b) { while (b !== 0n) { const t = a % b; a = b; b = t; } return a; }
+// A quotient exactly when it terminates; otherwise rounded to twenty significant digits.
+function divide(a, b) {
+  const [ca, ea] = decOf(a); const [cb, eb] = decOf(b);
+  if (cb === 0n) throw builtinError('div', 'divide by zero');
+  let n = cb < 0n ? -ca : ca; let d = cb < 0n ? -cb : cb;
+  const g = gcd(n < 0n ? -n : n, d); n /= g; d /= g;
+  let rest = d; let twos = 0; let fives = 0;
+  while (rest % 2n === 0n) { rest /= 2n; twos += 1; }
+  while (rest % 5n === 0n) { rest /= 5n; fives += 1; }
+  const e = ea - eb;
+  if (rest === 1n) {
+    const k = Math.max(twos, fives);
+    return numText(n * 2n ** BigInt(k - twos) * 5n ** BigInt(k - fives), e - k);
+  }
+  const neg = n < 0n; const m = neg ? -n : n;
+  let scale = 20 - (String(m).length - String(d).length);
+  let q = (m * 10n ** BigInt(Math.max(scale, 0))) / d;
+  if (scale < 0) q = m / (d * 10n ** BigInt(-scale));
+  while (String(q).length > 20) { q /= 10n; scale -= 1; }
+  return numText(neg ? -q : q, e - scale);
+}
+function arith(name, a, b) {
+  if (!isNumber(a) || !isNumber(b)) return null;
+  if (name === 'plus') return addNums(a, b, 1n);
+  if (name === 'minus') return addNums(a, b, -1n);
+  if (name === 'mul') { const [ca, ea] = decOf(a); const [cb, eb] = decOf(b); return numText(ca * cb, ea + eb); }
+  if (name === 'div') return divide(a, b);
+  if (!isInteger(a) || !isInteger(b)) throw builtinError('rem', 'modulo on floating-point number');
+  const [ca, ea] = decOf(a); const [cb, eb] = decOf(b);
+  if (cb === 0n) throw builtinError('rem', 'modulo by zero');
+  return numText((ca * 10n ** BigInt(ea)) % (cb * 10n ** BigInt(eb)), 0);
+}
+const ORDER = { lt: (c) => c < 0, lte: (c) => c <= 0, gt: (c) => c > 0, gte: (c) => c >= 0 };
+function coreCall(name, values) {
+  const [a, b] = values;
+  if (name === 'count') {
+    if (typeof a === 'string') return num(String([...a].length));
+    if (Array.isArray(a)) return num(String(a.length));
+    if (a instanceof RegoObject || a instanceof RegoSet) return num(String(a.size));
+    return null;
+  }
+  if (name === 'equal') return equal(a, b);
+  if (name === 'neq') return !equal(a, b);
+  if (ORDER[name] !== undefined) {
+    const t = typeName(a);
+    return t === typeName(b) && t !== 'array' && t !== 'object' && t !== 'set' ? ORDER[name](compare(a, b)) : null;
+  }
+  return ['plus', 'minus', 'mul', 'div', 'rem'].includes(name) ? arith(name, a, b) : null;
+}
+
 function* invokeBuiltin(impl, name, values, ctx) {
   const bctx = { name, ctx };
   try {
     checkOperands(name, values);
-    if (impl.fn !== undefined) {
+    const core = coreCall(name, values);
+    if (core !== null) yield core;
+    else if (impl.fn !== undefined) {
       const result = impl.fn(values, bctx);
       if (result !== undefined) yield result;
     } else {

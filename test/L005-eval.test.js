@@ -78,11 +78,17 @@ test('dataAt returns the value at a ground path', () => {
   assert.equal(dataAt(['a', 'nope'], env), undefined);
 });
 
-test('a stub builtin call is undefined unless strict (its error is set aside)', () => {
-  assert.deepEqual(termValues('count(input)', { input: '[1, 2]' }), []);
+test('calls with their output argument, builtin errors strict and not', () => {
+  assert.deepEqual(termValues('count(input)', { input: '[1, 2]' }), [num('2')]);
   assert.equal(rego({ query: 'count(data.x)', data: '{"x": 1}' }), '[]');
+  assert.equal(rego({ query: 'count(input, n)', input: '[1, 2]' }),
+    '[{"bindings":{"n":2},"expressions":[{"text":"count(input, n)","value":true}]}]');
   assert.throws(
-    () => rego({ query: 'count(input)', input: '[1, 2]', strict: true }),
+    () => rego({ query: 'count(data.x)', data: '{"x": 1}', strict: true }),
+    (err) => err.name === 'RegoError' && err.code === 'eval_type_error',
+  );
+  assert.throws(
+    () => rego({ query: 'lower("A")', strict: true }),
     (err) => err.name === 'RegoError' && err.code === 'spec_rego_not_implemented',
   );
 });

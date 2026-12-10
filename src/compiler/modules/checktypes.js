@@ -5,7 +5,6 @@
 // against the result kind; the metadata builtins are OPA's exception.
 import { catalogueEntry } from '../../core/catalogue.js';
 import { CODES, regoError } from '../../core/errors.js';
-import { isNumber } from '../../core/value.js';
 import { formatPath, ruleSetAt, treeNodeAt } from './tree.js';
 const METADATA = new Set(['rego.metadata.chain', 'rego.metadata.rule']);
 const SCOPED = new Set(['SomeIn', 'Every', 'ArrayCompr', 'SetCompr', 'ObjectCompr']);
@@ -153,16 +152,6 @@ function checkKinds(name, term, allowed, ctx) {
   for (const k of kinds) if (allowed.has(k)) return;
   throw invalidArgs(name);
 }
-// The synthetic call the parser makes of a unary minus (`minus(0, x)` with no infix written):
-// OPA does not read it as the binary builtin, so its operand is not read against the declaration.
-function isSyntheticMinus(node) {
-  if (node.infix !== null && node.infix !== undefined) return false;
-  const target = node.target;
-  if (target === null || target === undefined || target.kind !== 'builtin' || target.name !== 'minus') return false;
-  const first = node.args[0];
-  return node.args.length === 2 && first !== undefined && first.kind === 'Scalar'
-    && isNumber(first.value) && first.value.text === '0';
-}
 // The arity a function's rules declare (its first rule's, or its default's, arguments).
 function functionArity(tree, path) {
   const node = treeNodeAt(tree, path);
@@ -211,11 +200,11 @@ function checkCallTypes(node, stmt, ctx) {
   if (target.kind !== 'builtin') return;
   if (target.name === 'eq') { checkEqTypes(node, ctx); return; }
   const entry = catalogueEntry(target.name);
-  if (entry === undefined || isSyntheticMinus(node)) return;
+  if (entry === undefined) return;
   const name = target.name;
   if (METADATA.has(name)) {
     if (!stmt) {
-      if (node.args.length !== 0) throw regoError(CODES.type, 'match error');
+      if (node.args.length !== 0) throw regoError(CODES.type, `${name}: arity mismatch`);
       return;
     }
     if (node.args.length === 1) checkKinds(name, node.args[0], kindsOfType(entry.decl.result), ctx);
