@@ -117,16 +117,20 @@ function refVars(ref, bound) {
   return io;
 }
 
+/** Record a variable as read when already bound, otherwise as bound by this call. */
+function addCallVar(io, name, bound) {
+  if (bound.has(name)) io.inputs.add(name);
+  else io.outputs.add(name);
+}
+
 /** The {inputs, outputs} of a Call given the variables already bound. `:=` binds its left side and reads its right side; `=` binds a lone-variable side against a side that can give it a value, and reads both sides when neither can; any other call reads its arguments, and a lone-variable last argument is its output. */
 function callVars(call, bound) {
   const io = { inputs: new Set(), outputs: new Set() };
   const name = call.fn !== null && call.fn !== undefined && call.fn.kind === 'Ref' && call.fn.head.kind === 'Var' ? call.fn.head.name : null;
   if (name === 'assign') {
     const [a, b] = call.args;
-    if (a.kind === 'Var') {
-      if (bound.has(a.name)) io.inputs.add(a.name);
-      else io.outputs.add(a.name);
-    } else mergeIO(io, termIO(a, bound));
+    if (a.kind === 'Var') addCallVar(io, a.name, bound);
+    else mergeIO(io, termIO(a, bound));
     return mergeIO(io, termIO(b, bound));
   }
   if (name === 'eq') {
@@ -139,22 +143,18 @@ function callVars(call, bound) {
       io.inputs.add(aVar); io.inputs.add(bVar); return io;
     }
     if (aVar !== null) {
-      if (bound.has(aVar)) io.inputs.add(aVar);
-      else io.outputs.add(aVar);
+      addCallVar(io, aVar, bound);
       return mergeIO(io, termIO(b, bound));
     }
     if (bVar !== null) {
-      if (bound.has(bVar)) io.inputs.add(bVar);
-      else io.outputs.add(bVar);
+      addCallVar(io, bVar, bound);
       return mergeIO(io, termIO(a, bound));
     }
     return mergeIO(mergeIO(io, termIO(a, bound)), termIO(b, bound));
   }
   call.args.forEach((arg, i) => {
-    if (i === call.args.length - 1 && arg.kind === 'Var') {
-      if (bound.has(arg.name)) io.inputs.add(arg.name);
-      else io.outputs.add(arg.name);
-    } else mergeIO(io, termIO(arg, bound));
+    if (i === call.args.length - 1 && arg.kind === 'Var') addCallVar(io, arg.name, bound);
+    else mergeIO(io, termIO(arg, bound));
   });
   return io;
 }
